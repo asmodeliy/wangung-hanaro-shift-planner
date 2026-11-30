@@ -68,13 +68,11 @@ function tonesFor(day, holidays) {
 }
 
 function drawTablePage(doc, data, timeRows) {
-  const { month, employees, shifts, holidays = [], storeDuties = {}, restTarget = null, actual = false } = data
+  const { month, employees: rows, shifts, holidays = [], storeDuties = {}, restTarget = null, actual = false } = data
   const days = monthDays(month)
   const holidaySet = new Map(holidays.map(item => [item.date, item.name]))
-  const nameOf = new Map(employees.map(employee => [employee.id, employee.name]))
+  const nameOf = new Map(rows.map(employee => [employee.id, employee.name]))
   const cells = new Map(shifts.map(shift => [`${shift.employeeId}:${shift.date}`, shift.code]))
-  const withShifts = new Set(shifts.map(shift => shift.employeeId))
-  const rows = employees.filter(employee => employee.active !== false || withShifts.has(employee.id))
   const showStoreDuties = hasAnyStoreDuty(days, storeDuties, nameOf)
   drawHeading(doc, month, `오 오픈 · 마 마감 · 종 종일 · 휴 휴무${restTarget === null ? '' : `   |   직원별 기준 휴무 ${restTarget}일`}`, actual)
 

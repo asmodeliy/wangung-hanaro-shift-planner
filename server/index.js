@@ -787,12 +787,13 @@ async function exportPayload(req) {
   const actual = req.query.basis === 'actual'
   const months = [...new Set(requested)].sort()
   const settings = await readSettings()
-  const employees = (await db.prepare('SELECT id, name, employment_type AS employmentType, produce_qualified AS produceQualified, produce_backup AS produceBackup, active FROM employees ORDER BY sort_order, id').all())
-    .map(employee => ({ ...employee, produceQualified: Boolean(employee.produceQualified), produceBackup: Boolean(employee.produceBackup), active: Boolean(employee.active) }))
+  const employees = await activeEmployees()
+  const activeIds = new Set(employees.map(employee => employee.id))
   const data = []
   for (const month of months) {
     const planned = await db.prepare('SELECT employee_id AS employeeId, shift_date AS date, code FROM shifts WHERE shift_date >= ? AND shift_date < ? ORDER BY shift_date, employee_id').all(`${month}-01`, `${nextMonth(month)}-01`)
-    const shifts = actual ? applyActualShifts(planned, await readActualShifts(`${month}-01`, monthDates(month).at(-1))) : planned
+    const shifts = (actual ? applyActualShifts(planned, await readActualShifts(`${month}-01`, monthDates(month).at(-1))) : planned)
+      .filter(shift => activeIds.has(shift.employeeId))
     const holidays = holidaysFor(Number(month.slice(0, 4)), settings).filter(item => item.date.startsWith(`${month}-`))
     const storeDuties = Object.fromEntries(Object.entries(settings.storeDuties ?? {}).filter(([date]) => date.startsWith(`${month}-`)))
     data.push({ month, employees, shifts, holidays, storeDuties, actual, restTarget: restTarget(monthDates(month), holidays.map(item => item.date), settings.operations) })

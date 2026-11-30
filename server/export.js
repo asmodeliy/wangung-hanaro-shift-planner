@@ -40,11 +40,11 @@ export async function buildScheduleWorkbook({ months, timeRows = [], layout = 't
   return Buffer.from(await workbook.xlsx.writeBuffer())
 }
 
-function addMonthSheet(workbook, { month, employees, shifts, holidays = [], storeDuties = {}, restTarget = null, actual = false }, timeRows) {
+function addMonthSheet(workbook, { month, employees: rows, shifts, holidays = [], storeDuties = {}, restTarget = null, actual = false }, timeRows) {
   const [year, number] = month.split('-').map(Number)
   const days = monthDays(month)
   const holidaySet = new Map(holidays.map(item => [item.date, item.name]))
-  const nameOf = new Map(employees.map(employee => [employee.id, employee.name]))
+  const nameOf = new Map(rows.map(employee => [employee.id, employee.name]))
   const showStoreDuties = hasAnyStoreDuty(days, storeDuties, nameOf)
   const cellOf = new Map(shifts.map(shift => [`${shift.employeeId}:${shift.date}`, shift.code]))
   const firstDayColumn = 3
@@ -116,8 +116,6 @@ function addMonthSheet(workbook, { month, employees, shifts, holidays = [], stor
   })
 
   // Body.
-  const withShifts = new Set(shifts.map(shift => shift.employeeId))
-  const rows = employees.filter(employee => employee.active !== false || withShifts.has(employee.id))
   rows.forEach((employee, rowIndex) => {
     const rowNumber = 5 + rowIndex
     const row = sheet.getRow(rowNumber)

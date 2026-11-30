@@ -31,8 +31,8 @@ before(async () => {
     child.once('exit', code => { clearTimeout(timer); reject(new Error(`Test server exited: ${code}`)) })
     child.once('error', error => { clearTimeout(timer); reject(error) })
   })
-  const result = await call('/api/auth/setup', 'POST', { username: 'testadmin', password: 'admin123@' }, false)
-  assert.equal(result.status, 201)
+  const result = await call('/api/auth/setup', 'POST', { username: 'testadmin', password: 'test-password-only-admin' }, false)
+  assert.equal(result.status, 201, result.data.error)
   cookie = result.cookie
 })
 after(async () => {
@@ -512,4 +512,52 @@ test('pdf export is a real landscape A4 page for both table and calendar layouts
     assert.ok(!/\/Rotate/.test(text), 'content is never rotated')
   }
   assert.equal((await fetch(`${baseUrl}/api/export/schedule.pdf?months=bad`, { headers: { Cookie: cookie } })).status, 400)
+})
+
+test('schedule exports omit inactive employees even when old shifts and store duties remain', async () => {
+  const month = '2097-05'
+  const date = `${month}-04`
+  const { default: ExcelJS } = await import('exceljs')
+  const download = async (format, layout, basis) => {
+    const response = await fetch(`${baseUrl}/api/export/schedule.${format}?months=${month}&layout=${layout}&basis=${basis}`, { headers: { Cookie: cookie } })
+    assert.equal(response.status, 200)
+    return Buffer.from(await response.arrayBuffer())
+  }
+  const pdfContent = buffer => buffer.toString('latin1')
+    .replace(/\(D:\d{14}Z\)/g, '(creation date)')
+    .replace(/\/ID\s*\[<[\da-f]+>\s*<[\da-f]+>\]/gi, '/ID []')
+
+  assert.equal((await call('/api/shifts', 'PUT', { employeeId: 1, date, code: 'open' })).status, 200)
+  assert.equal((await call(`/api/store-duties/${date}`, 'PUT', { period: 'morning', employeeId: 1 })).status, 200)
+  const layouts = ['table', 'calendar']
+  const bases = ['planned', 'actual']
+  const baseline = new Map()
+  for (const layout of layouts) for (const basis of bases) {
+    baseline.set(`${layout}:${basis}`, pdfContent(await download('pdf', layout, basis)))
+  }
+
+  const employee = { name: '퇴사테스트', employmentType: '계약직' }
+  const created = await call('/api/employees', 'POST', employee)
+  assert.equal(created.status, 201)
+  const employeeId = created.data.id
+  assert.equal((await call('/api/shifts', 'PUT', { employeeId, date, code: 'close' })).status, 200)
+  assert.equal((await call(`/api/store-duties/${date}`, 'PUT', { period: 'afternoon', employeeId })).status, 200)
+  assert.equal((await call(`/api/employees/${employeeId}`, 'PUT', { ...employee, active: false })).status, 200)
+
+  for (const layout of layouts) for (const basis of bases) {
+    const key = `${layout}:${basis}`
+    assert.ok(pdfContent(await download('pdf', layout, basis)) === baseline.get(key), `PDF changed for ${key}`)
+    const workbook = new ExcelJS.Workbook()
+    await workbook.xlsx.load(await download('xlsx', layout, basis))
+    const sheet = workbook.worksheets[0]
+    const text = JSON.stringify(sheet.getSheetValues())
+    assert.match(text, /테스트 직원1/)
+    assert.doesNotMatch(text, /퇴사테스트|퇴\\n사\\n테\\n스\\n트/)
+    if (layout === 'table') {
+      assert.equal(sheet.getCell('A12').value, '출근 인원')
+      assert.equal(sheet.getCell('F12').value, 1)
+    }
+  }
+  assert.ok((await call(`/api/shifts?month=${month}`)).data.some(shift => shift.employeeId === employeeId && shift.code === 'close'))
+  assert.equal((await call('/api/settings')).data.storeDuties[date].afternoon, employeeId)
 })
