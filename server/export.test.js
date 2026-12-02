@@ -21,6 +21,24 @@ const sampleStoreDuties = {
   '2026-11-03': { morning: 3, afternoon: null },
 }
 
+test('PDF 표와 달력은 기존 근무와 매장 당번이 남은 퇴사자를 제외한다', async () => {
+  const month = { month: '2026-11', employees: sampleEmployees, shifts: sampleShifts, holidays: [], storeDuties: sampleStoreDuties, restTarget: 9 }
+  const withInactive = {
+    ...month,
+    employees: [...sampleEmployees, { id: 4, name: '퇴사 직원', employmentType: '정규직', active: false }],
+    shifts: [...sampleShifts, { employeeId: 4, date: '2026-11-03', code: 'close' }],
+    storeDuties: { ...sampleStoreDuties, '2026-11-03': { morning: 3, afternoon: 4 } },
+  }
+  const pdfContent = buffer => buffer.toString('latin1')
+    .replace(/\(D:\d{14}Z\)/g, '(creation date)')
+    .replace(/\/ID\s*\[<[\da-f]+>\s*<[\da-f]+>\s*\]/gi, '/ID []')
+  for (const layout of ['table', 'calendar']) {
+    const baseline = await buildSchedulePdf({ months: [month], layout, timeRows: [] })
+    const withFormerEmployee = await buildSchedulePdf({ months: [withInactive], layout, timeRows: [] })
+    assert.ok(pdfContent(baseline) === pdfContent(withFormerEmployee), layout)
+  }
+})
+
 test('엑셀 월 표 내보내기는 선택한 매장 당번을 오전·오후 당번 행으로 출력한다', async () => {
   const buffer = await buildScheduleWorkbook({
     months: [{ month: '2026-11', employees: sampleEmployees, shifts: sampleShifts, holidays: [], storeDuties: sampleStoreDuties, restTarget: 9 }],

@@ -4,6 +4,44 @@ import { defaultRules, fallbackMinimumWorkersForDate, generateSchedule, isRequir
 
 const employees = Array.from({ length: 7 }, (_, i) => ({ id: i + 1, name: `직원${i + 1}`, employmentType: i < 3 ? '정규직' : '계약직', workRules: structuredClone(defaultRules) }))
 const base = () => ({ month: '2026-02', employees: structuredClone(employees), settings: { daysOffPairs: [{ employeeIds: [2, 7] }], operations: { weekdayTarget: 3, weekendTarget: 3, weekdayMinimum: 3, weekendMinimum: 3 } }, holidays: [] })
+test('정규직 동시휴무 제한은 채용 구분을 따르고 고정된 지난 휴무는 경고로 표시한다', async () => {
+  const input = base()
+  input.employees[0].dutyType = 'support'
+  input.employees[3].dutyType = 'functional'
+  input.settings.operations = {
+    ...input.settings.operations, requireRegularEachShift: false, noConsecutiveClose: false,
+    noFullCloseAdjacent: false, monthlyRestMode: 'fixed', monthlyRestDays: 1, functionalMinOnDuty: 0,
+  }
+  const past = '2026-02-01'
+  const future = '2026-02-03'
+  const off = (employeeId, date) => ({ employeeId, date, code: 'off' })
+  input.lockedThroughDate = past
+  input.existingShifts = [off(1, past), off(2, past), off(4, past)]
+  input.requests = [1, 2, 3].map(employeeId => ({ employeeId, date: future, status: 'approved' }))
+  const result = await generateSchedule(input)
+  assert.equal(result.error, undefined)
+  assert.deepEqual(result.shifts.filter(shift => shift.date === past && [1, 2, 4].includes(shift.employeeId)), input.existingShifts)
+  for (const date of monthDates(input.month).slice(1)) {
+    assert.ok(result.shifts.filter(shift => shift.date === date && shift.employeeId <= 3 && shift.code === 'off').length <= 1, date)
+  }
+  const validation = validateSchedule({ ...input, shifts: result.shifts })
+  assert.ok(validation.stats.every(stat => stat.off === 1))
+  assert.equal(validation.issues.filter(issue => issue.code === 'simultaneousRegularRest').length, 0)
+  assert.match(validation.warnings.find(issue => issue.code === 'simultaneousRegularRest')?.text ?? '', /직원1·직원2/)
+  assert.ok(!validateSchedule({ ...input, shifts: [off(1, future), off(4, future)] }).issues.some(issue => issue.code === 'simultaneousRegularRest'))
+})
+test('정규직 미래 고정휴무가 겹치면 날짜와 직원을 표시하며 관리자가 제한을 끌 수 있다', async () => {
+  const input = base()
+  input.settings.operations.requireRegularEachShift = false
+  input.mode = 'fill'
+  input.lockedThroughDate = '2026-01-31'
+  input.existingShifts = [1, 2].map(employeeId => ({ employeeId, date: '2026-02-05', code: 'off' }))
+  const conflicts = () => validateSchedule({ ...input, shifts: [] }).issues.filter(issue => issue.code === 'simultaneousRegularRest')
+  assert.match((await generateSchedule(input)).error, /2026-02-05 직원1·직원2 정규직 동시휴무 금지와 고정휴무 충돌/)
+  assert.equal(conflicts().length, 1)
+  input.settings.operations.preventSimultaneousRegularRest = false
+  assert.equal(conflicts().length, 0)
+})
 test('조별 고정 모드는 평일과 주말·공휴일의 오픈·마감 인원을 각각 맞춘다', async () => {
   const month = '2026-02'
   const dates = monthDates(month)
@@ -38,8 +76,10 @@ test('조별 고정 모드의 한 달 편성은 남는 휴무를 직원에게 �
   assert.ok(Math.max(...rest) - Math.min(...rest) <= 1, rest.join(','))
 })
 test('조별 고정 모드는 정규직이 적어도 월 휴무를 정규직 오픈·마감 배치보다 먼저 지킨다', async () => {
-  const team = structuredClone(employees).map(employee => ({ ...employee, employmentType: employee.id <= 2 ? '정규직' : '계약직' }))
-  const input = { month: '2026-12', employees: team, settings: { daysOffPairs: [], operations: { fixShiftStaffing: true } }, holidays: ['2026-12-25'], existingShifts: [], mode: 'replace', lockedThroughDate: '2026-11-30' }
+  const team = structuredClone(employees).map(employee => ({
+    ...employee, employmentType: employee.id <= 2 ? '정규직' : '계약직', produceQualified: employee.id === 1, produceBackup: employee.id === 3,
+  }))
+  const input = { month: '2026-12', employees: team, settings: { daysOffPairs: [], operations: { fixShiftStaffing: true, produceOpenCount: 1 } }, holidays: ['2026-12-25'], existingShifts: [], mode: 'replace', lockedThroughDate: '2026-11-30' }
   const result = await generateSchedule(input)
   assert.equal(result.error, undefined)
   for (const employee of team) {

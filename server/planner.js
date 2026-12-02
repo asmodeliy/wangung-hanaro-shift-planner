@@ -14,7 +14,7 @@ export const defaultOperationRules = {
   weekdayRegularTarget: 2, weekdayRegularMinimum: 1, weekdayContractTarget: 3, weekdayContractMinimum: 3,
   weekendRegularTarget: 2, weekendRegularMinimum: 1, weekendContractTarget: 2, weekendContractMinimum: 2,
   functionalMinOnDuty: 2, supportMaxOff: 2, produceOpenCount: 0,
-  requireRegularEachShift: true, weekendRegularFullShift: true, requireProduceOpener: true, preventSimultaneousProduceRest: true, noConsecutiveClose: true, noFullCloseAdjacent: true, maxConsecutiveWorkDays: 0,
+  requireRegularEachShift: true, preventSimultaneousRegularRest: true, weekendRegularFullShift: true, requireProduceOpener: true, preventSimultaneousProduceRest: true, noConsecutiveClose: true, noFullCloseAdjacent: true, maxConsecutiveWorkDays: 0,
   maxWishDaysPerEmployee: 0, supportMaxRequestsPerDate: 2, requestDueDay: 15, publishDay: 20,
   allowFullShiftGeneration: true, approvedWishWeight: 3, pendingWishWeight: 1,
   weeklyRestBalanceWeight: 100, weekendRestFairnessWeight: 100, shiftRotationWeight: 100, openCloseBalanceWeight: 100,
@@ -137,6 +137,7 @@ export function validateSchedule({ month, employees, settings, holidays, shifts,
   const fixed = existingShifts ? fixedScheduleCells(existingShifts, mode, lockedThroughDate) : new Map()
   const works = code => ['open', 'close', 'full'].includes(code)
   const covers = (assigned, shift) => assigned === shift || assigned === 'full'
+  const regularEmployees = employees.filter(employee => employee.employmentType === '정규직')
   const functionalEmployees = employees.filter(employee => employee.dutyType === 'functional')
   const supportEmployees = employees.filter(employee => employee.dutyType === 'support')
   const produceEmployees = employees.filter(employee => employee.produceQualified)
@@ -164,7 +165,17 @@ export function validateSchedule({ month, employees, settings, holidays, shifts,
       if (count < staffingRule.minimum) issues.push({ date, text: `${date} ${label} 최소 인원 미충족 (${count}명 / 완화 기준 ${staffingRule.minimum}명)` })
       else if (count < staffingRule.target) warnings.push({ date, text: `${date} ${label} 목표 인원 미달 (${count}명 / 목표 ${staffingRule.target}명, 최소 기준 충족)` })
     }
-    for (const code of ['open', 'close']) if (rules.requireRegularEachShift && !employees.some(e => e.employmentType === '정규직' && covers(entries.get(`${e.id}:${date}`), code))) issues.push({ date, text: `${date} ${code === 'open' ? '오픈' : '마감'} 정규직 없음` })
+    if (rules.preventSimultaneousRegularRest) {
+      const off = regularEmployees.filter(employee => {
+        const key = `${employee.id}:${date}`
+        return (date <= lockedThroughDate && existingShifts ? fixed.get(key) : fixed.get(key) ?? entries.get(key)) === 'off'
+      })
+      if (off.length > 1) {
+        const notices = date <= lockedThroughDate ? warnings : issues
+        notices.push({ date, code: 'simultaneousRegularRest', text: `${date} 정규직 동시휴무 (${off.map(employee => employee.name).join('·')}, 최대 1명)` })
+      }
+    }
+    for (const code of ['open', 'close']) if (rules.requireRegularEachShift && !regularEmployees.some(e => covers(entries.get(`${e.id}:${date}`), code))) issues.push({ date, text: `${date} ${code === 'open' ? '오픈' : '마감'} 정규직 없음` })
     if (rules.weekendRegularFullShift && rules.allowFullShiftGeneration && [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay())) {
       const regularFullCount = employees.filter(employee => employee.employmentType === '정규직' && entries.get(`${employee.id}:${date}`) === 'full').length
       if (regularFullCount > 1) issues.push({ date, text: `${date} 주말 정규직 종일근무 ${regularFullCount}명 (최대 1명)` })
@@ -267,6 +278,7 @@ export async function generateSchedule(input) {
   const rules = operationRules(settings)
   const random = seededRandom(input.seed)
   const previousMonth = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 2, 1)).toISOString().slice(0, 7)
+  const regularEmployees = employees.filter(employee => employee.employmentType === '정규직')
   const functionalEmployees = employees.filter(employee => employee.dutyType === 'functional')
   const supportEmployees = employees.filter(employee => employee.dutyType === 'support')
   const produceEmployees = employees.filter(employee => employee.produceQualified)
@@ -299,9 +311,12 @@ export async function generateSchedule(input) {
         if (pinned > targets[code]) fixedConflicts.push(`${date} ${code === 'open' ? '오픈' : '마감'} 고정 근무 ${pinned}명 / 기준 ${targets[code]}명`)
       }
     }
-    const regulars = employees.filter(e => e.employmentType === '정규직')
-    if (rules.requireRegularEachShift && regulars.length && regulars.every(e => fixed.get(`${e.id}:${date}`) === 'off')) fixedConflicts.push(`${date} 정규직 전원이 고정휴무입니다`)
-    for (const employee of regulars) {
+    if (date > lockedThroughDate) {
+      const pinnedOff = regularEmployees.filter(employee => fixed.get(`${employee.id}:${date}`) === 'off')
+      if (rules.requireRegularEachShift && pinnedOff.length > 0 && pinnedOff.length === regularEmployees.length) fixedConflicts.push(`${date} 정규직 전원이 고정휴무입니다`)
+      if (rules.preventSimultaneousRegularRest && pinnedOff.length > 1) fixedConflicts.push(`${date} ${pinnedOff.map(employee => employee.name).join('·')} 정규직 동시휴무 금지와 고정휴무 충돌`)
+    }
+    for (const employee of regularEmployees) {
       const previousDate = shiftDay(date, -1)
       const previous = fixed.get(`${employee.id}:${previousDate}`) ?? (!dates.includes(previousDate) ? adjacentShifts.find(s => s.employeeId === employee.id && s.date === previousDate)?.code : undefined)
       const current = fixed.get(`${employee.id}:${date}`)
@@ -552,13 +567,18 @@ export async function generateSchedule(input) {
         if (canFixShiftStaffing(date, employees, fixed, lockedThroughDate)) eq(coverage, shiftStaffingTargets(date, holidays, rules)[code])
       } else lo(coverage, 1)
       if (rules.requireRegularEachShift) {
-        lo([...employees.filter(e => e.employmentType === '정규직').flatMap(e => [variable(e.id, date, code), variable(e.id, date, 'full')]), { name: slack, coef: 1 }], 1)
+        lo([...regularEmployees.flatMap(e => [variable(e.id, date, code), variable(e.id, date, 'full')]), { name: slack, coef: 1 }], 1)
       }
     }
-    if (rules.requireRegularEachShift) {
+    if (rules.preventSimultaneousRegularRest && regularEmployees.length > 1) {
+      const pastOffCount = date <= lockedThroughDate ? regularEmployees.filter(employee => fixed.get(`${employee.id}:${date}`) === 'off').length : 0
+      up(regularEmployees.map(employee => variable(employee.id, date, 'off')), Math.max(1, pastOffCount))
+    }
+    if (rules.requireRegularEachShift && regularEmployees.length > 0 &&
+      (date > lockedThroughDate || regularEmployees.some(employee => fixed.get(`${employee.id}:${date}`) !== 'off'))) {
       // A monthly quota can make regular coverage of both shifts impossible,
       // but a day with every regular off is avoidable and must never be emitted.
-      lo(employees.filter(e => e.employmentType === '정규직').flatMap(e => ['open', 'close', 'full'].map(code => variable(e.id, date, code))), 1)
+      lo(regularEmployees.flatMap(e => ['open', 'close', 'full'].map(code => variable(e.id, date, code))), 1)
     }
     if (rules.weekendRegularFullShift && rules.allowFullShiftGeneration && [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay())) {
       const regularFullShifts = employees.filter(employee => employee.employmentType === '정규직').map(employee => variable(employee.id, date, 'full'))
@@ -680,22 +700,28 @@ export async function generateSchedule(input) {
   // Only a proven conflict or an exhausted strict search allows priority-based
   // relaxation. A weighted sum alone can sacrifice a rule even when zero
   // violations are possible.
-  // With fixed headcounts, covering both shifts with regular staff is best effort
-  // only. Secure monthly rest first, otherwise a small regular team works every
-  // day while others rest. Any unavoidable shortfall is shared evenly.
+  // With fixed headcounts, secure monthly rest before optimizing softer rules.
+  // Minimize the worst shortfall first, then the total shortfall.
+  let restPreservingSolution
   if (rules.fixShiftStaffing) {
     const shortfalls = employees.map(employee => `monthly_rest_under_${employee.id}`)
-    const restSolution = glpk.solve({
+    const allRestConstraints = shortfalls.map((name, i) => ({ name: `rest_met_${i}`, vars: [{ name, coef: 1 }], bnds: { type: glpk.GLP_FX, lb: 0, ub: 0 } }))
+    const allRestSolution = glpk.solve({
+      ...lp,
+      objective: { direction: glpk.GLP_MIN, name: 'monthly_rest_feasible', vars: [] },
+      subjectTo: [...lp.subjectTo, ...allRestConstraints],
+    }, { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: 5 })
+    const restSolution = [glpk.GLP_OPT, glpk.GLP_FEAS].includes(allRestSolution.result.status) ? allRestSolution : glpk.solve({
       ...lp,
       bounds: [...lp.bounds, { name: 'rest_short_max', type: glpk.GLP_LO, lb: 0, ub: 0 }],
       subjectTo: [...lp.subjectTo, ...shortfalls.map((name, i) => ({ name: `rest_short_${i}`, vars: [{ name: 'rest_short_max', coef: 1 }, { name, coef: -1 }], bnds: { type: glpk.GLP_LO, lb: 0, ub: 0 } }))],
       objective: { direction: glpk.GLP_MIN, name: 'monthly_rest_first', vars: [
-        ...ruleViolationSlacks.filter(item => item.priorityKey !== 'monthlyRest').map(item => ({ name: item.name, coef: 10_000 })),
-        { name: 'rest_short_max', coef: 1_000 },
-        ...shortfalls.map(name => ({ name, coef: 100 })),
+        { name: 'rest_short_max', coef: employees.length * dates.length + 1 },
+        ...shortfalls.map(name => ({ name, coef: 1 })),
       ] },
-    }, { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: quickAlternativeSearch ? 5 : 10, mipgap: 0.001 })
+    }, { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: 5, mipgap: 0.001 })
     if ([glpk.GLP_OPT, glpk.GLP_FEAS].includes(restSolution.result.status)) {
+      restPreservingSolution = restSolution
       for (const name of shortfalls) up([{ name, coef: 1 }], Math.round(restSolution.result.vars[name] ?? 0))
     }
   }
@@ -703,18 +729,17 @@ export async function generateSchedule(input) {
   const strictConstraints = [...strictNames].map((name, i) => ({ name: `strict_${i}`, vars: [{ name, coef: 1 }], bnds: { type: glpk.GLP_FX, lb: 0, ub: 0 } }))
   const strictSolution = glpk.solve({ ...lp, objective: { direction: glpk.GLP_MIN, name: 'all_rules_feasible', vars: [] }, subjectTo: [...lp.subjectTo, ...strictConstraints] }, { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: quickAlternativeSearch ? 10 : 15, mipgap: 0.05 })
   const strictFeasible = [glpk.GLP_OPT, glpk.GLP_FEAS].includes(strictSolution.result.status)
-  if (!strictFeasible && strictSolution.result.status !== glpk.GLP_NOFEAS) {
+  if (!strictFeasible && strictSolution.result.status !== glpk.GLP_NOFEAS && !restPreservingSolution) {
     return { error: '계산 시간 안에 모든 규칙을 충족하는 근무표를 찾지 못했습니다. 다시 탐색해 주세요. 기존 근무표는 유지했습니다.' }
   }
   if (strictFeasible) lp.subjectTo.push(...strictConstraints)
   let staffingSolution = strictFeasible ? strictSolution : glpk.solve({ ...lp, objective: staffingObjective }, { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: staffingTimeLimit, mipgap: mipGap })
-  if (quickAlternativeSearch && ![glpk.GLP_OPT, glpk.GLP_FEAS].includes(staffingSolution.result.status)) {
-    // Concurrent alternatives can exhaust the short first pass before it finds
-    // any usable incumbent. Retry this candidate with more time before falling
-    // back to a greedy schedule that may miss monthly rest targets.
+  if (quickAlternativeSearch && !restPreservingSolution && ![glpk.GLP_OPT, glpk.GLP_FEAS].includes(staffingSolution.result.status)) {
+    // Concurrent alternatives can exhaust the short first pass before it finds an incumbent.
     staffingSolution = glpk.solve({ ...lp, objective: staffingObjective }, { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: 15, mipgap: 0.02 })
   }
-  if (![glpk.GLP_OPT, glpk.GLP_FEAS].includes(staffingSolution.result.status)) {
+  const hasStaffingSolution = [glpk.GLP_OPT, glpk.GLP_FEAS].includes(staffingSolution.result.status)
+  if (!hasStaffingSolution && !restPreservingSolution) {
     const infeasible = staffingSolution.result.status === glpk.GLP_NOFEAS
     return { error: infeasible
       ? rules.fixShiftStaffing
@@ -722,8 +747,9 @@ export async function generateSchedule(input) {
         : '고정 근무·승인휴무와 필수 규칙을 함께 충족할 수 없습니다. 고정 입력 또는 상위 우선순위 규칙을 확인해 주세요. 기존 근무표는 유지했습니다.'
       : '계산 시간 안에 조건을 충족하는 근무표를 찾지 못했습니다. 다시 탐색해 주세요. 기존 근무표는 유지했습니다.' }
   }
+  if (!hasStaffingSolution) staffingSolution = restPreservingSolution
   // Strict feasibility proves zero rule/staffing gaps, not optimal fairness.
-  const staffingIsOptimal = !strictFeasible && staffingSolution.result.status === glpk.GLP_OPT
+  const staffingIsOptimal = !strictFeasible && hasStaffingSolution && staffingSolution.result.status === glpk.GLP_OPT
   if (staffingIsOptimal) {
     const minimumStaffingGaps = Math.round(regularStaffingSlacks.reduce((sum, item) => sum + (staffingSolution.result.vars[item.name] ?? 0), 0))
     const minimumDailyStaffingShortfall = Math.round(dailyStaffingSlacks.reduce((sum, item) => sum + (staffingSolution.result.vars[item.name] ?? 0), 0))
@@ -789,10 +815,10 @@ export async function generateSchedule(input) {
   const shifts = employees.flatMap(employee => dates.map(date => ({ employeeId: employee.id, date, code: codes.find(code => solution.result.vars[variable(employee.id, date, code).name] > 0.5) })))
   const minimumDailyStaffingShortfall = Math.round(dailyStaffingSlacks.reduce((sum, item) => sum + (solution.result.vars[item.name] ?? 0), 0))
   const minimumFallbackStaffingShortfall = Math.round(fallbackStaffingSlacks.reduce((sum, item) => sum + (solution.result.vars[item.name] ?? 0), 0))
-  const validation = validateSchedule({ ...input, shifts })
+  const validation = validateSchedule({ ...input, existingShifts, lockedThroughDate, shifts })
   const regularCoverageGaps = validation.issues.filter(issue => /^\d{4}-\d{2}-\d{2} (오픈|마감) 정규직 없음$/.test(issue.text))
   const dailyStaffingIssues = validation.issues.filter(issue => /^\d{4}-\d{2}-\d{2} 최소 근무인원 미충족/.test(issue.text))
   const missedRequests = requests.filter(r => !shifts.some(s => s.employeeId === r.employeeId && s.date === r.date && s.code === 'off'))
-  const staffingWarning = regularCoverageGaps.length ? `${target}일 월 휴무를 유지해 정규직 오픈·마감 배치가 ${regularCoverageGaps.length}회 부족합니다. ${regularCoverageGaps.map(issue => issue.text).join(' · ')} 해당 근무는 가능한 직원으로 편성했습니다.` : ''
+  const staffingWarning = regularCoverageGaps.length ? `정규직 오픈·마감 배치가 ${regularCoverageGaps.length}회 부족합니다. ${regularCoverageGaps.map(issue => issue.text).join(' · ')} 해당 근무는 가능한 직원으로 편성했습니다.` : ''
   return { shifts, targetRestDays: target, optimal, missedRequests, minimumDailyStaffingShortfall, minimumFallbackStaffingShortfall, warnings: [...validation.issues.map(issue => issue.text), ...validation.warnings.map(issue => issue.text), ...dailyStaffingIssues.map(issue => issue.text), ...(staffingWarning ? [staffingWarning] : []), ...(!optimal ? ['필수 운영 기준을 우선한 편성을 만들었습니다. 계산 시간 제한으로 희망휴무와 근무 형평성의 최종 조정은 완료되지 않았습니다.'] : []), ...missedRequests.map(r => `${employees.find(e => e.id === r.employeeId).name}: ${r.date} 희망휴무 미반영 (필수조건 우선)`), ...validation.pending.map(i => i.text)] }
 }

@@ -755,6 +755,10 @@ app.put('/api/settings', requireAdmin, async (req, res) => {
     for (const prefix of ['weekday', 'weekend']) for (const type of ['Regular', 'Contract']) if (operations[`${prefix}${type}Minimum`] > operations[`${prefix}${type}Target`]) return res.status(400).json({ error: '담당 직무별 최소 인원은 해당 목표 인원보다 클 수 없습니다.' })
     settings.operations = { ...settings.operations, ...Object.fromEntries(Object.keys(ranges).map(key => [key, operations[key]])), staffingMode: operations.staffingMode, monthlyRestMode: operations.monthlyRestMode, requireRegularEachShift: operations.requireRegularEachShift, weekendRegularFullShift: operations.weekendRegularFullShift, requireProduceOpener: operations.requireProduceOpener, preventSimultaneousProduceRest: operations.preventSimultaneousProduceRest, noConsecutiveClose: operations.noConsecutiveClose, noFullCloseAdjacent: operations.noFullCloseAdjacent, allowFullShiftGeneration: operations.allowFullShiftGeneration, rulePriorities: { ...defaultRulePriorities, ...operations.rulePriorities } }
     if (typeof operations.fixShiftStaffing !== 'boolean') return res.status(400).json({ error: '조별 인원 고정 설정을 확인해 주세요.' })
+    if (operations.preventSimultaneousRegularRest !== undefined) {
+      if (typeof operations.preventSimultaneousRegularRest !== 'boolean') return res.status(400).json({ error: '정규직 동시휴무 제한 설정을 확인해 주세요.' })
+      settings.operations.preventSimultaneousRegularRest = operations.preventSimultaneousRegularRest
+    }
     settings.operations.capDailyStaffingAtTarget = operations.capDailyStaffingAtTarget
     settings.operations.fixShiftStaffing = operations.fixShiftStaffing
   }
@@ -1165,11 +1169,10 @@ app.post('/api/shifts/options', requireAdmin, async (req, res, next) => {
       for (const attempt of batchResults) {
         if (attempt.status !== 'fulfilled' || attempt.value.error) continue
         const result = attempt.value
-        const issues = validateSchedule({ ...input, shifts: result.shifts }).issues
+        const { issues, stats } = validateSchedule({ ...input, shifts: result.shifts })
         const signature = result.shifts.map(shift => `${shift.employeeId}:${shift.date}:${shift.code}`).join('|')
         if (seen.has(signature)) continue
         seen.add(signature)
-        const stats = validateSchedule({ ...input, shifts: result.shifts }).stats
         const weekendCount = monthDates(month).filter(date => [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay())).length
         const weekendRestCounts = stats.map(stat => weekendCount - stat.weekendWork)
         const weekendRestMin = weekendRestCounts.length ? Math.min(...weekendRestCounts) : 0
@@ -1179,10 +1182,17 @@ app.post('/api/shifts/options', requireAdmin, async (req, res, next) => {
         const weekendRestVariance = weekendRestCounts.reduce((sum, count) => sum + (count - averageWeekendRest) ** 2, 0)
         const option = { id: 0, shifts: result.shifts, warnings: [...new Set(result.warnings ?? [])], optimal: result.optimal, issues: issues.map(issue => issue.text), missedRequests: result.missedRequests?.length ?? 0, weekendRestMin, weekendRestMax, weekendRestSpread, weekendRestVariance }
         const regularEmployees = input.employees.filter(employee => employee.employmentType === '정규직')
-        const hasAllRegularOffDay = input.settings.operations.requireRegularEachShift && monthDates(month).some(date => regularEmployees.length > 0 && regularEmployees.every(employee => !result.shifts.some(shift => shift.employeeId === employee.id && shift.date === date && shift.code !== 'off')))
-        if (hasAllRegularOffDay) {
+        const allRegularOffDates = input.settings.operations.requireRegularEachShift && regularEmployees.length
+          ? monthDates(month).filter(date => date > input.lockedThroughDate && regularEmployees.every(employee => !result.shifts.some(shift => shift.employeeId === employee.id && shift.date === date && shift.code !== 'off')))
+          : []
+        if (allRegularOffDates.length) {
           rejectedAllRegularOff = true
-          for (const date of monthDates(month).filter(date => regularEmployees.length > 0 && regularEmployees.every(employee => !result.shifts.some(shift => shift.employeeId === employee.id && shift.date === date && shift.code !== 'off')))) rejectedIssues.add(`${date} 정규직 전원 휴무`)
+          for (const date of allRegularOffDates) rejectedIssues.add(`${date} 정규직 전원 휴무`)
+          continue
+        }
+        const regularRestConflicts = issues.filter(issue => issue.code === 'simultaneousRegularRest')
+        if (regularRestConflicts.length) {
+          for (const issue of regularRestConflicts) rejectedIssues.add(issue.text)
           continue
         }
         const hasConsecutiveWeekendFull = input.settings.operations.weekendRegularFullShift && issues.some(issue => issue.text.includes('주말 연속 종일근무'))
@@ -1241,9 +1251,11 @@ app.post('/api/shifts/apply-option', requireAdmin, async (req, res, next) => {
     if (shifts.length !== dates.size * employeeIds.size || shifts.some(item => !employeeIds.has(Number(item.employeeId)) || !dates.has(item.date) || !['open', 'close', 'full', 'off'].includes(item.code))) return res.status(400).json({ error: '편성안의 직원·날짜·근무 항목이 올바르지 않습니다.' })
     if (new Set(shifts.map(item => `${item.employeeId}:${item.date}`)).size !== shifts.length) return res.status(400).json({ error: '편성안에 중복된 근무 칸이 있습니다.' })
     const issues = validateSchedule({ ...input, shifts }).issues
+    const regularRestConflict = issues.find(issue => issue.code === 'simultaneousRegularRest')
+    if (regularRestConflict) return res.status(422).json({ error: `정규직 동시휴무가 포함된 편성안은 적용할 수 없습니다. ${regularRestConflict.text}` })
     if (input.settings.operations.fixShiftStaffing && issues.some(issue => issue.text.includes('고정 인원 불일치'))) return res.status(422).json({ error: '조별 고정 인원을 충족하지 않는 편성안입니다. 다시 편성해 주세요.' })
     const regularEmployees = input.employees.filter(employee => employee.employmentType === '정규직')
-    const hasAllRegularOffDay = input.settings.operations.requireRegularEachShift && monthDates(month).some(date => regularEmployees.length > 0 && regularEmployees.every(employee => !shifts.some(shift => Number(shift.employeeId) === employee.id && shift.date === date && shift.code !== 'off')))
+    const hasAllRegularOffDay = input.settings.operations.requireRegularEachShift && monthDates(month).some(date => date > input.lockedThroughDate && regularEmployees.length > 0 && regularEmployees.every(employee => !shifts.some(shift => Number(shift.employeeId) === employee.id && shift.date === date && shift.code !== 'off')))
     if (hasAllRegularOffDay) return res.status(422).json({ error: '정규직 전원이 쉬는 날짜가 포함된 편성안은 적용할 수 없습니다.' })
     if (input.settings.operations.weekendRegularFullShift && issues.some(issue => issue.text.includes('주말 연속 종일근무'))) return res.status(422).json({ error: '같은 정규직의 토·일 연속 종일근무가 포함된 편성안은 적용할 수 없습니다.' })
     if (issues.some(issue => issue.text.includes('종일근무는 주말 정규직만 가능') || issue.text.includes('주간 종일근무'))) return res.status(422).json({ error: '종일근무는 주말 정규직만, 한 주에 한 번만 배정할 수 있습니다.' })

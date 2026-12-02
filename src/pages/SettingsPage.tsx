@@ -38,7 +38,7 @@ const priorityRows: { key: RulePriorityKey; title: string; status: (operations: 
   { key: 'monthlyRest', title: '월 기준 휴무 일수', status: () => '켜짐', detail: o => o.monthlyRestMode === 'fixed' ? `매월 ${o.monthlyRestDays}일` : '주말·공휴일 수에 맞춤' },
   { key: 'employeeRules', title: '직원별 고정 휴무·가능 근무', status: (_o, _s, count) => count ? `켜짐 · 직원 ${count}명` : '꺼짐', detail: () => '직원별 근무 가능 유형과 반복 휴무' },
   { key: 'daysOffPairs', title: '동시 휴무 제한', status: (_o, s) => s.daysOffPairs.length ? `켜짐 · ${s.daysOffPairs.length}쌍` : '꺼짐', detail: () => '지정한 직원 조합은 같은 날 휴무 금지' },
-  { key: 'produceOpening', title: '농산 담당 오픈', status: o => o.requireProduceOpener || o.produceOpenCount > 0 ? '켜짐' : '꺼짐', detail: o => o.requireProduceOpener ? `담당자·대직자 중 1명${o.produceOpenCount ? ` · 담당 최소 ${o.produceOpenCount}명` : ''}` : `담당 오픈 최소 ${o.produceOpenCount}명` },
+  { key: 'produceOpening', title: '농산 담당자 또는 대직자 오픈', status: o => o.requireProduceOpener ? '켜짐' : '꺼짐', detail: o => `담당자·대직자 중 1명 배치${o.produceOpenCount ? ` · 담당 오픈 최소 ${o.produceOpenCount}명은 별도 적용` : ''}` },
   { key: 'produceCoverage', title: '농산 담당·대직자 동시 휴무 제한', status: o => o.preventSimultaneousProduceRest ? '켜짐' : '꺼짐', detail: () => '농산 담당·대직자가 2명 이상일 때 매일 1명 이상 출근' },
   { key: 'functionalMinimum', title: '일반직 최소 출근', status: o => o.functionalMinOnDuty > 0 ? '켜짐' : '꺼짐', detail: o => `하루 ${o.functionalMinOnDuty}명 · 종일근무 시 충족` },
   { key: 'supportRestLimit', title: '계약직 동시 휴무 상한', status: (o, _s, _count, contracts) => contracts > 0 && o.supportMaxOff < contracts ? '켜짐' : '꺼짐', detail: o => `하루 최대 ${o.supportMaxOff}명 휴무` },
@@ -52,6 +52,15 @@ const priorityRows: { key: RulePriorityKey; title: string; status: (operations: 
   { key: 'shiftRotation', title: '전월 연계 오픈·마감 순환', status: o => o.shiftRotationWeight > 0 ? '켜짐' : '꺼짐', detail: o => `선호 점수 ${o.shiftRotationWeight}` },
   { key: 'openCloseBalance', title: '일별 오픈·마감 인원 균형', status: o => o.openCloseBalanceWeight > 0 ? '켜짐' : '꺼짐', detail: o => `선호 점수 ${o.openCloseBalanceWeight}` },
 ]
+const ruleSwitches = {
+  regularCoverage: 'requireRegularEachShift',
+  weekendRegularFullShift: 'weekendRegularFullShift',
+  produceOpening: 'requireProduceOpener',
+  produceCoverage: 'preventSimultaneousProduceRest',
+  consecutiveClose: 'noConsecutiveClose',
+  fullCloseAdjacent: 'noFullCloseAdjacent',
+} as const satisfies Partial<Record<RulePriorityKey, keyof Operations>>
+const regularRestRuleTitle = '정규직 동시휴무 제한'
 
 function TimeRow({ label, kind, value, onChange }: { label: string; kind: string; value: Times; onChange: (next: Times) => void }) {
   return <tr>
@@ -89,7 +98,9 @@ export function SettingsPage({ app, onDirtyChange }: { app: AppState; onDirtyCha
   const activeContractEmployees = activeEmployees.filter(employee => employee.dutyType === 'support').length
   const sortedPriorityRows = [...priorityRows].sort((a, b) => ops.rulePriorities[a.key] - ops.rulePriorities[b.key] || a.title.localeCompare(b.title, 'ko'))
   const nameOf = (id: number) => employees.find(employee => employee.id === id)?.name ?? '직원'
-  const save = async () => { await saveSettings(settings); setDirty(false) }
+  const save = async () => { if (await saveSettings(settings)) setDirty(false) }
+  const ruleSwitch = (title: string, checked: boolean, onChange: (value: boolean) => void) =>
+    <label className="check"><input type="checkbox" aria-label={title} checked={checked} onChange={event => onChange(event.target.checked)}/><span>{checked ? '켜짐' : '꺼짐'}</span></label>
 
   return <>
     <header className="page-head">
@@ -197,26 +208,30 @@ export function SettingsPage({ app, onDirtyChange }: { app: AppState; onDirtyCha
               value={ops[field]} onChange={event => setOp(field, Number(event.target.value))}/>{unit}</span>
           </label>)}
         </div>
-        <label className="check"><input type="checkbox" checked={ops.requireRegularEachShift} onChange={event => setOp('requireRegularEachShift', event.target.checked)}/><span>오픈·마감에 일반직을 각각 한 명 이상 배치</span></label>
         <label className="check"><input type="checkbox" checked={ops.allowFullShiftGeneration} onChange={event => setOp('allowFullShiftGeneration', event.target.checked)}/><span>자동 편성에서 주말 종일근무 생성 허용 <small className="muted">정규직만 가능하며 한 주에 최대 1회입니다.</small></span></label>
-        <label className="check"><input type="checkbox" checked={ops.weekendRegularFullShift} onChange={event => setOp('weekendRegularFullShift', event.target.checked)}/><span>주말 종일근무 허용 <small className="muted">필수 배정은 아닙니다. 정규직만 가능하며 날짜별 최대 1명, 한 주에 한 번까지 배정합니다.</small></span></label>
-        <label className="check"><input type="checkbox" checked={ops.requireProduceOpener} onChange={event => setOp('requireProduceOpener', event.target.checked)}/><span>매일 농산 담당자 또는 대직자 오픈 배치</span></label>
-        <label className="check"><input type="checkbox" checked={ops.preventSimultaneousProduceRest} onChange={event => setOp('preventSimultaneousProduceRest', event.target.checked)}/><span>농산 담당·대직자 동시 휴무 방지 <small className="muted">농산 담당·대직자가 2명 이상일 때 한 명 이상 출근시킵니다.</small></span></label>
-        <label className="check"><input type="checkbox" checked={ops.noConsecutiveClose} onChange={event => setOp('noConsecutiveClose', event.target.checked)}/><span>일반직은 마감을 이틀 연속 하지 않음 <small className="muted">마감 → 마감 금지</small></span></label>
-        <label className="check"><input type="checkbox" checked={ops.noFullCloseAdjacent} onChange={event => setOp('noFullCloseAdjacent', event.target.checked)}/><span>일반직은 종일과 마감을 연달아 하지 않음 <small className="muted">종일 → 마감, 마감 → 종일 금지</small></span></label>
       </section>
 
       <section className="panel pad rule-priority-panel settings-card-priority">
         <h2>자동 편성 룰 현황·우선순위</h2>
-        <p className="muted small">먼저 켜진 규칙과 목표 인원을 모두 충족하는 편성안을 찾습니다. 조건이 충돌하면 숫자가 작을수록 더 우선합니다. 켜진 제약 룰은 1~3순위에서 필수로 고정하고, 4~19순위는 다른 조건과 충돌할 때 점수로 비교합니다. 희망휴무와 형평성은 순위에 따라 선호 점수가 달라집니다. 기준 휴무보다 많이 배정되는 것은 이미 고정된 휴무가 기준을 넘은 경우에만 허용됩니다. 지키지 못한 룰은 후보의 확인 항목에 표시합니다.</p>
+        <p className="muted small">상태 열에 체크박스가 있는 규칙은 여기서 켜고 끌 수 있습니다. 변경 후 설정 저장을 누르세요. 인원·휴무 일수·선호도 점수로 정하는 규칙은 해당 설정에서 변경합니다.</p>
+        <p className="muted small">켜진 제약 중 1~3순위는 필수로 적용하고, 4~19순위는 충돌할 때 순위에 따라 점수를 반영합니다. 조별 인원을 고정한 경우 필수 조건 안에서 월 기준 휴무를 먼저 확보합니다. 지키지 못한 조건은 편성안의 확인 항목에 표시합니다.</p>
         <div className="rule-matrix-wrap"><table className="rule-matrix">
           <thead><tr><th scope="col">자동 편성 룰</th><th scope="col">상태</th><th scope="col">현재 설정</th><th scope="col">우선순위</th></tr></thead>
-          <tbody>{sortedPriorityRows.map(row => <tr key={row.key}>
-            <th scope="row">{row.title}</th>
-            <td><span className={`pill ${row.status(ops, settings, fixedRuleEmployees, activeContractEmployees).startsWith('켜짐') ? 'pill-ok' : 'pill-off'}`}>{row.status(ops, settings, fixedRuleEmployees, activeContractEmployees)}</span></td>
-            <td>{row.detail(ops, settings)}</td>
-            <td><select aria-label={`${row.title} 우선순위`} value={ops.rulePriorities[row.key]} onChange={event => update(current => ({ ...current, operations: { ...current.operations, rulePriorities: { ...current.operations.rulePriorities, [row.key]: Number(event.target.value) } } }))}>{Array.from({ length: 19 }, (_, index) => index + 1).map(rank => <option key={rank} value={rank}>{rank}순위</option>)}</select></td>
-          </tr>)}</tbody>
+          <tbody><tr>
+            <th scope="row">{regularRestRuleTitle}</th>
+            <td>{ruleSwitch(regularRestRuleTitle, ops.preventSimultaneousRegularRest, value => setOp('preventSimultaneousRegularRest', value))}</td>
+            <td>채용 구분이 정규직인 직원은 하루 최대 1명 휴무</td>
+            <td>{ops.preventSimultaneousRegularRest ? '필수' : '—'}</td>
+          </tr>{sortedPriorityRows.map(row => {
+            const switchKey = ruleSwitches[row.key as keyof typeof ruleSwitches]
+            const status = row.status(ops, settings, fixedRuleEmployees, activeContractEmployees)
+            return <tr key={row.key}>
+              <th scope="row">{row.title}</th>
+              <td>{switchKey ? ruleSwitch(row.title, ops[switchKey], value => setOp(switchKey, value)) : <span className={`pill ${status.startsWith('켜짐') ? 'pill-ok' : 'pill-off'}`}>{status}</span>}</td>
+              <td>{row.detail(ops, settings)}</td>
+              <td><select aria-label={`${row.title} 우선순위`} value={ops.rulePriorities[row.key]} onChange={event => update(current => ({ ...current, operations: { ...current.operations, rulePriorities: { ...current.operations.rulePriorities, [row.key]: Number(event.target.value) } } }))}>{Array.from({ length: 19 }, (_, index) => index + 1).map(rank => <option key={rank} value={rank}>{rank}순위</option>)}</select></td>
+            </tr>
+          })}</tbody>
         </table></div>
         <h3>선호도 점수</h3>
         <p className="muted small">우선순위가 같은 조건끼리 후보를 고를 때 참고하는 선호 점수입니다. 0이면 선호하지 않습니다.</p>

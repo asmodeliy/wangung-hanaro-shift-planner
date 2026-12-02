@@ -240,8 +240,8 @@ export function useApp() {
     } catch (e) { setError(e instanceof Error ? e.message : '비밀번호를 변경하지 못했습니다.') }
   }
   const saveSettings = async (value: Settings) => {
-    try { setSettings(await api<Settings>('/api/settings', { method: 'PUT', body: JSON.stringify(value) })); await load(); toast('근무 설정을 저장했습니다.') }
-    catch (e) { setError(e instanceof Error ? e.message : '설정을 저장하지 못했습니다.') }
+    try { setSettings(await api<Settings>('/api/settings', { method: 'PUT', body: JSON.stringify(value) })); await load(); toast('근무 설정을 저장했습니다.'); return true }
+    catch (e) { setError(e instanceof Error ? e.message : '설정을 저장하지 못했습니다.'); return false }
   }
   const saveStoreDuty = async (date: string, period: 'morning' | 'afternoon', employeeId: number | null) => {
     try {

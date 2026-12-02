@@ -241,7 +241,8 @@ export function buildSchedulePdf({ months, layout = 'table', timeRows = [] }) {
     doc.on('error', reject)
     try {
       doc.registerFont('kr', fontPath)
-      for (const data of months) {
+      for (const month of months) {
+        const data = { ...month, employees: month.employees.filter(employee => employee.active !== false && employee.active !== 0) }
         doc.addPage({ size: 'A4', layout: 'landscape', margin: 0 })
         if (layout === 'calendar') drawCalendarPage(doc, data, timeRows)
         else drawTablePage(doc, data, timeRows)
