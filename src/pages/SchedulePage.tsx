@@ -1,28 +1,28 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { MarkContext, markKey, type Mark } from '../lib/marks'
+import { MarkDock } from '../components/MarkDock'
 import type { AppState } from '../hooks/useApp'
 import { monthKey, monthLabel, shiftText } from '../lib/schedule'
+import { api, messageOf } from '../lib/api'
+import { toast, toastError } from '../lib/ui'
 import { Icon } from '../components/Icon'
-import { MonthCalendar, MonthTable, WeekCards, WeekTable } from '../components/ScheduleViews'
-import { ExportDialog, type ExportFormat } from '../components/ScheduleDialogs'
-import { Modal } from '../components/Modal'
-import { api } from '../lib/api'
-import type { StoreDuty } from '../types'
-
-const closeMenu = (event: MouseEvent<HTMLElement>) => event.currentTarget.closest('details')?.removeAttribute('open')
+import { Menu } from '../components/ui/Menu'
+import { Modal } from '../components/ui/Modal'
+import { DayCards, MonthCalendar, MonthTable, StoreDutyMonth, WeekTable } from '../components/ScheduleViews'
+import { ExportDialog, HistoryDialog, OptionsDialog, ReferenceDialog } from '../components/ScheduleDialogs'
 
 function RestSummary({ app }: { app: AppState }) {
   const previous = new Date(app.month.getFullYear(), app.month.getMonth() - 1, 1)
   const describe = (rest: { target: number; off: number; missing?: number } | undefined) => {
     if (rest?.missing === undefined) return '—'
-    if (rest.missing) return `배정 ${rest.off}일 / 기준 ${rest.target}일 · 미편성 ${rest.missing}일`
+    if (rest.missing) return `${rest.off}일 / 기준 ${rest.target}일 · 미편성 ${rest.missing}일`
     const diff = rest.off - rest.target
-    const status = diff > 0 ? `초과 ${diff}일` : diff < 0 ? `부족 ${-diff}일` : '기준 충족'
-    return `배정 ${rest.off}일 / 기준 ${rest.target}일 · ${status}`
+    return `${rest.off}일 / 기준 ${rest.target}일 · ${diff > 0 ? `초과 ${diff}일` : diff < 0 ? `부족 ${-diff}일` : '충족'}`
   }
-  return <details className="panel pad">
-    <summary><b>직원별 휴무 현황</b></summary>
-    <div className="attendance-table-wrap">
-      <table className="attendance-table">
+  return <details className="panel disclosure">
+    <summary><b>직원별 휴무 현황</b><span>지난달과 이번 달 비교</span></summary>
+    <div className="table-wrap">
+      <table className="data-table">
         <thead><tr><th scope="col">직원</th><th scope="col">{monthLabel(previous)}</th><th scope="col">{monthLabel(app.month)}</th></tr></thead>
         <tbody>{app.activeEmployees.map(employee => {
           const stat = app.employeeStats.get(employee.id)
@@ -30,183 +30,170 @@ function RestSummary({ app }: { app: AppState }) {
         })}</tbody>
       </table>
     </div>
-    <p className="muted small">근무표에 배정된 휴무 기준입니다. 앞달 휴무 차이는 각 월 기준에 이월하지 않습니다.</p>
+    <p className="muted small">근무표에 배정된 휴무 기준이며, 지난달의 차이는 이월하지 않습니다.</p>
+  </details>
+}
+
+function WeekStepper({ app, className = '' }: { app: AppState; className?: string }) {
+  const index = Math.min(app.weekIndex, app.weekCount - 1)
+  return <div className={`stepper ${className}`} role="group" aria-label="주 이동">
+    <button type="button" aria-label="이전 주" disabled={index <= 0} onClick={() => app.setWeekIndex(index - 1)}><Icon name="left" size={16}/></button>
+    <strong>{index + 1}주차 <small>{app.weekRangeLabel}</small></strong>
+    <button type="button" aria-label="다음 주" disabled={index >= app.weekCount - 1} onClick={() => app.setWeekIndex(index + 1)}><Icon name="right" size={16}/></button>
+  </div>
+}
+
+function PhotoImportPanel({ app }: { app: AppState }) {
+  const { photoImport, month, load } = app
+  if (photoImport?.month !== monthKey(month) || (!photoImport.entries.length && !photoImport.notes.length)) return null
+  const resolve = async (id: number, resolved: boolean) => {
+    try { await api(`/api/reference-schedule/import/${id}`, { method: 'PATCH', body: JSON.stringify({ resolved }) }); await load(); toast('확인 상태를 저장했습니다.') }
+    catch (error) { toastError(messageOf(error, '확인 상태를 저장하지 못했습니다.')) }
+  }
+  return <details className="panel disclosure">
+    <summary><b>사진 근무표 반영</b><span>반영 {photoImport.entries.length}건 · 확인할 메모 {photoImport.notes.filter(note => !note.resolved).length}건</span></summary>
+    <ul className="list">{photoImport.notes.map(note => <li key={note.id} className={note.resolved ? 'is-done' : ''}>
+      <span><b>{Number(note.date.slice(-2))}일</b><small>{note.text}</small></span>
+      <button type="button" className="btn btn-sm" onClick={() => void resolve(note.id, !note.resolved)}>{note.resolved ? '되돌리기' : '확인 완료'}</button>
+    </li>)}</ul>
   </details>
 }
 
 export function SchedulePage({ app }: { app: AppState }) {
   const {
-    user, isAdmin, month, viewMode, changeViewMode, changeMonth, goToToday, weekIndex, setWeekIndex, weekCount, weekRangeLabel,
-    generating, hasLockedShifts, lockedShiftCount, generate, lockExistingShifts, resetMonth, openScheduleHistory, confirmed, confirmSchedule, confirmReview, setConfirmReview, confirmBusy,
-    referenceAvailable, setShowReference, loading, restTarget, activeEmployees, workCount, requests, settings,
-    issues, visibleScheduleNotices, visibleRequestWarnings, dismissNotice, photoImport, resolvePhotoNote,
+    user, isAdmin, month, viewMode, changeViewMode, changeMonth, goToToday, loading, saving, generating, confirmed, confirmBusy, confirmReview, setConfirmReview,
+    hasLockedShifts, lockedShiftCount, restTarget, activeEmployees, workCount, requests, pendingCount, notices, actualShiftChanges,
   } = app
-  const [exportFormat, setExportFormat] = useState<ExportFormat | null>(null)
-  const [dutyDialog, setDutyDialog] = useState(false)
-  const [assigningDuty, setAssigningDuty] = useState(false)
-  const menuRef = useRef<HTMLDetailsElement>(null)
-  useEffect(() => {
-    const handlePointerDown = (event: PointerEvent) => {
-      if (menuRef.current?.hasAttribute('open') && !menuRef.current.contains(event.target as Node)) {
-        menuRef.current.removeAttribute('open')
-      }
+  const [dialog, setDialog] = useState<'export' | 'history' | 'reference' | null>(null)
+  const busy = loading || generating
+  const blank = !loading && workCount === 0 && !hasLockedShifts
+  const [marking, setMarking] = useState(false)
+  const [picked, setPicked] = useState<Map<string, Mark>>(new Map())
+  const [reports, setReports] = useState<{ status: string; title: string; marks: Mark[] }[]>([])
+  const loadReports = useCallback(() => { void api<{ status: string; title: string; marks: Mark[] }[]>('/api/feedback').then(setReports).catch(() => {}) }, [])
+  useEffect(loadReports, [loadReports])
+  const reported = useMemo(() => {
+    const map = new Map<string, string[]>()
+    for (const report of reports) if (report.status === 'open') for (const mark of report.marks) {
+      const key = markKey(mark.employeeId, mark.date)
+      map.set(key, [...map.get(key) ?? [], report.title])
     }
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && menuRef.current?.hasAttribute('open')) menuRef.current.removeAttribute('open')
-    }
-    document.addEventListener('pointerdown', handlePointerDown)
-    document.addEventListener('keydown', handleEscape)
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown)
-      document.removeEventListener('keydown', handleEscape)
-    }
-  }, [])
-  const assignDuties = async () => {
-    setAssigningDuty(true)
-    app.setError('')
-    try {
-      const duties = await api<Record<string, StoreDuty>>('/api/store-duties/assign', { method: 'POST', body: JSON.stringify({ month: monthKey(month) }) })
-      app.setSettings(current => ({ ...current, storeDuties: { ...current.storeDuties, ...duties } }))
-      const assigned = Object.values(duties).flatMap(duty => [duty.morning, duty.afternoon]).filter(id => id !== null).length
-      app.toast(`매장 당번 ${assigned}칸을 배정했습니다. 미정 ${Object.keys(duties).length * 2 - assigned}칸`)
-      setDutyDialog(false)
-    } catch (error) {
-      setDutyDialog(false)
-      app.setError(error instanceof Error ? error.message : '매장 당번을 배정하지 못했습니다.')
-    } finally { setAssigningDuty(false) }
-  }
-  const noticeCount = visibleScheduleNotices.length + visibleRequestWarnings.length
-  const title = isAdmin ? '월간 근무표' : `${user?.employeeName ?? '내'} 근무 일정`
-  const subtitle = isAdmin ? '희망휴무와 운영 조건을 확인하며 이번 달 일정을 완성하세요.' : '매장 근무 일정을 확인하고 희망휴무를 신청할 수 있어요.'
+    return map
+  }, [reports])
+  const toggle = useCallback((employeeId: number | null, date: string) => setPicked(current => {
+    const next = new Map(current)
+    const key = markKey(employeeId, date)
+    if (!next.delete(key)) next.set(key, { employeeId, date })
+    return next
+  }), [])
+  const stopMarking = useCallback(() => { setMarking(false); setPicked(new Map()) }, [])
+  const startMarking = () => { if (viewMode === 'calendar') changeViewMode('table'); setMarking(true) }
 
-  return <>
-    <header className="page-head">
-      <div><h1>{title}</h1><p>{subtitle}</p></div>
+  return <MarkContext.Provider value={{ marking, picked, toggle, reported }}>
+    <header className="schedule-head">
+      <div className="schedule-title">
+        <button type="button" className="icon-btn" aria-label="이전 달" onClick={() => changeMonth(-1)}><Icon name="left"/></button>
+        <h1 aria-live="polite">{monthLabel(month)}</h1>
+        <button type="button" className="icon-btn" aria-label="다음 달" onClick={() => changeMonth(1)}><Icon name="right"/></button>
+        <button type="button" className="btn btn-sm" onClick={goToToday}>오늘</button>
+        {!isAdmin && <span className="muted">{user?.employeeName ?? '내'} 근무 일정</span>}
+      </div>
       <div className="page-actions">
-        <button className="btn btn-ghost" onClick={() => setExportFormat('xlsx')}><Icon name="download" size={16}/>엑셀 내보내기</button>
-        <button className="btn btn-ghost" onClick={() => setExportFormat('pdf')}><Icon name="print" size={16}/>PDF 내보내기</button>
+        <button type="button" className={`btn btn-flag ${marking ? 'is-on' : ''}`} aria-pressed={marking} onClick={() => marking ? stopMarking() : startMarking()}><Icon name="flag" size={15}/>{marking ? '표시 끝내기' : '이상한 곳 알리기'}</button>
+        <button type="button" className="btn" onClick={() => setDialog('export')}>내보내기</button>
         {isAdmin && <>
-          <button className="btn" disabled={loading || generating} onClick={() => setDutyDialog(true)}>매장 당번 자동 배정</button>
-          <button className="btn" disabled={generating} onClick={() => void generate('fill')}>빈칸 채우기</button>
-          <button className="btn btn-primary" disabled={generating || hasLockedShifts} title={hasLockedShifts ? '고정된 입력이 있어 빈칸 채우기만 사용할 수 있습니다.' : undefined} onClick={() => void generate()}>
-            <Icon name="spark" size={16}/>{generating ? '편성 중…' : '전체 자동 편성'}
+          <Menu label="더보기" items={[
+            { label: '변경 이력 · 되돌리기', onSelect: () => setDialog('history') },
+            { label: '입력된 칸 모두 고정', hint: '자동 편성이 바꾸지 않습니다', disabled: busy, onSelect: () => void app.lockExistingShifts() },
+            { label: '매장 당번 자동 배정', disabled: busy, onSelect: () => void app.assignStoreDuties() },
+            app.referenceAvailable && { label: '수기 근무표 보기', onSelect: () => setDialog('reference') },
+            'divider',
+            { label: `${monthLabel(month)} 초기화`, danger: true, disabled: busy, onSelect: () => void app.resetMonth() },
+          ]}/>
+          <Menu label={generating ? '편성 중' : '자동 편성'} disabled={busy} items={[
+            hasLockedShifts
+              ? { label: '대안 비교 후 재편성', hint: '고정 칸은 유지', onSelect: () => void app.generate('rebalance') }
+              : { label: '대안 비교 후 편성', hint: '여러 안을 보고 고릅니다', onSelect: () => void app.generate('replace') },
+            { label: '추천안 바로 적용', hint: hasLockedShifts ? '고정 칸은 유지' : '가장 나은 안을 바로 반영', onSelect: () => void app.generate(hasLockedShifts ? 'rebalance' : 'replace', true) },
+            { label: '빈칸만 채우기', hint: '입력한 근무는 그대로', onSelect: () => void app.generate('fill') },
+          ]}/>
+          <button type="button" className="btn btn-primary" disabled={busy || confirmed || confirmBusy} onClick={() => void app.confirmSchedule()}>
+            {confirmed ? <><Icon name="check" size={15}/>확정됨</> : confirmBusy ? '확인 중' : '근무표 확정'}
           </button>
-          <button className="btn" disabled={generating} onClick={() => void generate(hasLockedShifts ? 'rebalance' : 'replace', true)}>
-            {hasLockedShifts ? '추천안 바로 재편성' : '추천안 바로 적용'}
-          </button>
-          <details className="menu" ref={menuRef}>
-            <summary className="btn btn-ghost" aria-label="더보기">더보기 <span aria-hidden="true">▾</span></summary>
-            <div className="menu-list" role="menu">
-              <button role="menuitem" onClick={event => { closeMenu(event); void openScheduleHistory() }}>변경 이력 · 되돌리기</button>
-              {hasLockedShifts
-                ? <button role="menuitem" disabled={generating} onClick={event => { closeMenu(event); void generate('rebalance') }}>고정 칸 유지하고 재편성</button>
-                : <button role="menuitem" disabled={generating} onClick={event => { closeMenu(event); void lockExistingShifts() }}>입력된 칸 모두 고정</button>}
-              {referenceAvailable && <button role="menuitem" onClick={event => { closeMenu(event); setShowReference(true) }}>수기 근무표 보기</button>}
-              <hr/>
-              <button role="menuitem" className="is-danger" disabled={generating} onClick={event => { closeMenu(event); void resetMonth() }}>{monthLabel(month)} 초기화</button>
-            </div>
-          </details>
         </>}
       </div>
     </header>
 
-    <section className="panel schedule-panel">
+    <dl className="statusline">
+      {isAdmin && <div><dt>상태</dt><dd className={confirmed ? 'is-ok' : 'is-draft'}>{confirmed ? '확정' : '작성 중'}</dd></div>}
+      {isAdmin && <div><dt>재직</dt><dd>{activeEmployees.length}명</dd></div>}
+      {isAdmin && <div><dt>기준 휴무</dt><dd>{restTarget}일</dd></div>}
+      {isAdmin && <div><dt>배정 근무</dt><dd>{loading ? '–' : workCount}건</dd></div>}
+      <div><dt>희망휴무</dt><dd>{loading ? '–' : requests.length}건{isAdmin && pendingCount > 0 && <span className="is-draft"> (대기 {pendingCount})</span>}</dd></div>
+      {isAdmin && hasLockedShifts && <div><dt>고정</dt><dd>{lockedShiftCount}칸</dd></div>}
+      {isAdmin && <div><dt>확인 항목</dt><dd className={blank ? '' : notices.length ? 'is-bad' : 'is-ok'}>{loading || blank ? '–' : notices.length ? <a href="#schedule-notices">{notices.length}건</a> : '없음'}</dd></div>}
+    </dl>
+
+    {generating && <div className="progress-banner" role="status"><i className="spinner"/><div><b>근무표를 계산하고 있습니다</b><span>조건에 따라 최대 1분 정도 걸립니다. 화면을 닫지 말아 주세요.</span></div></div>}
+
+    {isAdmin && blank && !generating && activeEmployees.length > 0 && <p className="alert" role="status">{monthLabel(month)}은 아직 편성 전입니다. ‘자동 편성’으로 만들거나 칸을 눌러 직접 입력하세요.</p>}
+
+    <section className={`panel schedule-panel ${blank ? 'is-unplanned' : ''}`}>
       <div className="toolbar">
-        <div className="stepper" role="group" aria-label="월 이동">
-          <button aria-label="이전 달" onClick={() => changeMonth(-1)}>‹</button>
-          <strong>{monthLabel(month)}</strong>
-          <button aria-label="다음 달" onClick={() => changeMonth(1)}>›</button>
+        <div className="tabs only-wide" role="group" aria-label="보기 방식">
+          {([['table', '월'], ['week', '주'], ['calendar', '달력']] as const).map(([value, label]) =>
+            <button type="button" key={value} aria-pressed={viewMode === value} disabled={marking && value === 'calendar'} onClick={() => changeViewMode(value)}>{label}</button>)}
         </div>
-        <button className="btn btn-ghost btn-sm" onClick={goToToday}>오늘</button>
-        {<div className="stepper only-narrow" role="group" aria-label="주 이동">
-          <button aria-label="이전 주" disabled={weekIndex === 0} onClick={() => setWeekIndex(index => Math.max(0, index - 1))}>‹</button>
-          <strong>{weekIndex + 1}주차 <small>{weekRangeLabel}</small></strong>
-          <button aria-label="다음 주" disabled={weekIndex >= weekCount - 1} onClick={() => setWeekIndex(index => Math.min(weekCount - 1, index + 1))}>›</button>
-        </div>}
-        {viewMode === 'week' && <div className="stepper only-wide" role="group" aria-label="주 이동">
-          <button aria-label="이전 주" disabled={weekIndex === 0} onClick={() => setWeekIndex(index => Math.max(0, index - 1))}>‹</button>
-          <strong>{weekIndex + 1}주차 <small>{weekRangeLabel}</small></strong>
-          <button aria-label="다음 주" disabled={weekIndex >= weekCount - 1} onClick={() => setWeekIndex(index => Math.min(weekCount - 1, index + 1))}>›</button>
-        </div>}
-        <div className="toolbar-spacer"/>
-        <div className="tabs only-wide" role="tablist" aria-label="보기 방식">
-          {([['table', '월 표'], ['week', '주간'], ['calendar', '달력']] as const).map(([value, label]) =>
-            <button key={value} role="tab" aria-selected={viewMode === value} className={viewMode === value ? 'is-active' : ''} onClick={() => changeViewMode(value)}>{label}</button>)}
-        </div>
-        {isAdmin && viewMode !== 'calendar' && <button className="btn btn-ghost btn-sm only-wide" onClick={() => changeViewMode('calendar')}>오전·오후 당번 편집</button>}
+        <WeekStepper app={app} className="only-narrow"/>
+        {viewMode === 'week' && <WeekStepper app={app} className="only-wide"/>}
+        <span className="save-state" role="status">{saving ? '저장 중' : ''}</span>
+        <span className="spacer"/>
+        <ul className="legend" aria-label="범례">
+          <li><span className="swatch-shift chip-open">오</span>오픈</li><li><span className="swatch-shift chip-close">마</span>마감</li>
+          <li><span className="swatch-shift chip-full">종</span>종일</li><li><span className="swatch-shift chip-off">휴</span>휴무</li>
+          <li><i className="chip-dot"/>희망휴무</li>{isAdmin && <li><Icon name="pin" size={12}/>고정</li>}
+        </ul>
       </div>
 
-      <div className="status-row">
-        <span className="pill"><Icon name="clock" size={14}/>직원별 기준 휴무 <b>{restTarget}일</b></span>
-        {isAdmin && <span className={`pill ${confirmed ? 'pill-ok' : 'pill-draft'}`}>{confirmed ? '확정된 근무표' : '작성 중'}</span>}
-        {isAdmin && hasLockedShifts && <span className="pill">◆ 고정 {lockedShiftCount}칸</span>}
-        {isAdmin && <span className={`pill ${noticeCount ? 'pill-warn' : ''}`}>확인 항목 <b>{noticeCount}건</b></span>}
-        <span className="pill-note">{isAdmin ? '칸을 누르면 근무가 바뀝니다. 종일은 하루 한 명만 배정할 수 있습니다. ‘종일근무 가능’ 직원, 또는 주말 정규직(주 1회)만 가능합니다.' : '본인 일정은 이름 옆에 “나”로 표시됩니다.'}</span>
-      </div>
-
-      {isAdmin && <dl className="stats">
-        <div><dt>재직 직원</dt><dd>{activeEmployees.length}<small>명</small></dd></div>
-        <div><dt>배정 근무</dt><dd>{workCount}<small>건</small></dd></div>
-        <div><dt>휴무 신청</dt><dd>{requests.length}<small>건</small></dd></div>
-        {settings.operations.fixShiftStaffing
-          ? <div><dt>평일 · 휴일 오픈/마감</dt><dd>{settings.operations.weekdayOpenStaff}/{settings.operations.weekdayCloseStaff}<small> · </small>{settings.operations.weekendOpenStaff}/{settings.operations.weekendCloseStaff}<small>명</small></dd></div>
-          : <div><dt>평일 · 휴일 목표</dt><dd>{settings.operations.staffingMode === 'employmentType' ? settings.operations.weekdayRegularTarget + settings.operations.weekdayContractTarget : settings.operations.weekdayTarget}<small> · </small>{settings.operations.staffingMode === 'employmentType' ? settings.operations.weekendRegularTarget + settings.operations.weekendContractTarget : settings.operations.weekendTarget}<small>명</small></dd></div>}
-      </dl>}
-
-      {isAdmin && !loading && app.actualShiftChanges.length > 0 && <details className="actual-changes" open key={monthKey(month)}>
-        <summary><b>계획과 다른 실근무 {app.actualShiftChanges.length}건</b> <small>계획 → 실근무</small></summary>
-        <ul>{app.actualShiftChanges.map(shift => <li key={`${shift.employeeId}:${shift.date}`}>
+      {isAdmin && !loading && actualShiftChanges.length > 0 && <details className="actual-changes" key={monthKey(month)}>
+        <summary><b>계획과 다른 실근무 {actualShiftChanges.length}건</b></summary>
+        <ul>{actualShiftChanges.map(shift => <li key={`${shift.employeeId}:${shift.date}`}>
           <span>{Number(shift.date.slice(-2))}일 · {app.employees.find(employee => employee.id === shift.employeeId)?.name ?? '직원'}</span>
           <b>{shift.plannedCode ? shiftText[shift.plannedCode] : '미정'} → {shiftText[shift.code]}</b>
         </li>)}</ul>
       </details>}
 
-      <ul className="legend" aria-label="범례">
-        <li><span className="tag tag-open">오픈</span></li><li><span className="tag tag-close">마감</span></li>
-        <li><span className="tag tag-full">종일</span></li><li><span className="tag tag-off">휴무</span></li>
-        <li><i className="chip-dot"/>희망휴무 신청</li><li><i className="chip-flag">희망</i>승인됨</li><li>◆ 고정</li>
-      </ul>
-
-      {loading ? <div className="state"><i className="spinner"/>근무표를 불러오는 중입니다.</div> : <>
-        <div className="only-wide">
-          {viewMode === 'table' && <MonthTable app={app}/>}
-          {viewMode === 'week' && <WeekTable app={app}/>}
-          {viewMode === 'calendar' && <MonthCalendar app={app}/>}
-        </div>
-        <div className="only-narrow"><WeekCards app={app}/></div>
-      </>}
-
-      {isAdmin && noticeCount > 0 && <section className="notices" aria-label="확인이 필요한 항목">
-        <header><b>확인이 필요한 항목</b><span>{noticeCount}건</span></header>
-        <ul>{[...visibleScheduleNotices, ...visibleRequestWarnings].map((notice, index) => <li key={`${notice.date ?? ''}:${notice.text}:${index}`}>
-          <span>{notice.text}</span>
-          {!issues.includes(notice) && <button className="link" onClick={() => dismissNotice(notice)} aria-label={`${notice.text} 숨기기`}>숨기기</button>}
-        </li>)}</ul>
-      </section>}
-
-      <footer className="panel-foot">
-        <span>{isAdmin ? '근무시간은 직원 설정을 따릅니다. 확정 전에 확인 항목을 점검해 주세요.' : '근무 변경 요청은 관리자에게 전달해 주세요.'}</span>
-        {isAdmin && <button className="btn btn-primary" disabled={confirmed || confirmBusy} onClick={() => void confirmSchedule()}>{confirmed ? '확정됨' : confirmBusy ? '확인 중…' : `${monthKey(month).slice(5)}월 근무표 확정`}<Icon name="arrow" size={16}/></button>}
-      </footer>
+      {loading ? <div className="state"><i className="spinner"/>근무표를 불러오는 중입니다.</div>
+        : activeEmployees.length === 0 ? <div className="empty"><b>등록된 직원이 없습니다</b><span>직원 관리에서 직원을 추가하면 근무표를 만들 수 있습니다.</span></div>
+          : <>
+            <div className="only-wide">
+              {viewMode === 'table' && <><MonthTable app={app}/><StoreDutyMonth app={app}/></>}
+              {viewMode === 'week' && <WeekTable app={app}/>}
+              {viewMode === 'calendar' && <MonthCalendar app={app}/>}
+            </div>
+            <div className="only-narrow"><DayCards app={app}/></div>
+          </>}
     </section>
-    {isAdmin && !loading && <RestSummary key={monthKey(month)} app={app}/>}
-    {isAdmin && confirmReview && <Modal title="확인 항목을 검토해 주세요" description={`${confirmReview.month} 근무표에 확인 항목 ${confirmReview.problems.length}건이 있습니다.`} onClose={() => { if (!confirmBusy) setConfirmReview(null) }} footer={<><button className="btn" disabled={confirmBusy} onClick={() => setConfirmReview(null)}>돌아가서 수정</button><button className="btn btn-primary" disabled={confirmBusy} onClick={() => void confirmSchedule(confirmReview)}>{confirmBusy ? '확정 중…' : '확인 후 근무표 확정'}</button></>}>
-      <p>아래 항목을 확인한 후 그대로 확정하거나 돌아가서 근무표를 수정할 수 있습니다.</p>
-      <ul>{confirmReview.problems.map((item, index) => <li key={`${item.text}:${index}`}>{item.text}</li>)}</ul>
-    </Modal>}
 
-    {isAdmin && photoImport?.month === monthKey(month) && (photoImport.entries.length > 0 || photoImport.notes.length > 0) && <section className="panel pad">
-      <h2>사진 근무표 반영</h2>
-      <p className="muted">읽을 수 있는 근무 {photoImport.entries.length}건을 반영했습니다. 원본과 비교해 필요한 칸을 수정한 뒤 확인 완료를 눌러 주세요.</p>
-      <ul className="list">{photoImport.notes.map(note => <li key={note.id} className={note.resolved ? 'is-done' : ''}>
-        <span><b>{Number(note.date.slice(-2))}일</b> {note.text}</span>
-        <button className="btn btn-sm" onClick={() => void resolvePhotoNote(note.id, !note.resolved)}>{note.resolved ? '되돌리기' : '확인 완료'}</button>
+    {isAdmin && !loading && !blank && notices.length > 0 && <section className="notices" id="schedule-notices" aria-label="확인이 필요한 항목">
+      <header><b>확인이 필요한 항목</b><span>{notices.length}건</span></header>
+      <ul>{notices.map((notice, index) => <li key={`${notice.date ?? ''}:${notice.text}:${index}`}>
+        <span>{notice.text}</span>
+        {notice.dismissible && <button type="button" className="link" onClick={() => app.dismissNotice(notice)} aria-label={`${notice.text} 숨기기`}>숨기기</button>}
       </li>)}</ul>
     </section>}
-    {exportFormat && <ExportDialog currentMonth={monthKey(month)} initialFormat={exportFormat} allowActual={isAdmin} onClose={() => setExportFormat(null)}/>}
-    {dutyDialog && <Modal title={`${monthLabel(month)} 매장 당번 자동 배정`} onClose={() => { if (!assigningDuty) setDutyDialog(false) }}
-      footer={<><button className="btn" disabled={assigningDuty} onClick={() => setDutyDialog(false)}>취소</button><button className="btn btn-primary" disabled={assigningDuty} onClick={() => void assignDuties()}>{assigningDuty ? '배정 중…' : '이 달 당번 다시 배정'}</button></>}>
-      <p>당일 오픈·마감·종일 근무자 중에서 그룹 우선순위에 따라 오전·오후 당번을 배정합니다. 이 달에 이미 지정한 당번도 다시 배정됩니다.</p>
+
+    {isAdmin && !loading && <RestSummary key={monthKey(month)} app={app}/>}
+    {isAdmin && <PhotoImportPanel app={app}/>}
+
+    {isAdmin && confirmReview && <Modal title="확인 항목을 검토해 주세요" description={`${confirmReview.month} 근무표에 확인 항목 ${confirmReview.problems.length}건이 있습니다.`} busy={confirmBusy} onClose={() => setConfirmReview(null)}
+      footer={<><span className="spacer"/><button type="button" className="btn" disabled={confirmBusy} onClick={() => setConfirmReview(null)}>돌아가서 수정</button><button type="button" className="btn btn-primary" disabled={confirmBusy} onClick={() => void app.confirmSchedule(confirmReview)}>{confirmBusy ? '확정 중…' : '확인 후 확정'}</button></>}>
+      <ul className="bullet-list">{confirmReview.problems.map((item, index) => <li key={`${item.text}:${index}`}>{item.text}</li>)}</ul>
     </Modal>}
-  </>
+    {isAdmin && <OptionsDialog app={app} key={app.scheduleOptions ? `${app.scheduleOptions.month}:${app.scheduleOptions.mode}` : 'none'}/>}
+    {dialog === 'export' && <ExportDialog currentMonth={monthKey(month)} allowActual={isAdmin} onClose={() => setDialog(null)}/>}
+    {dialog === 'history' && <HistoryDialog app={app} onClose={() => setDialog(null)}/>}
+    {dialog === 'reference' && <ReferenceDialog onClose={() => setDialog(null)}/>}
+    {marking && <><div className="mark-spacer"/><MarkDock app={app} marks={[...picked.values()]} onRemove={mark => toggle(mark.employeeId, mark.date)} onClose={stopMarking} onSent={() => { stopMarking(); loadReports() }}/></>}
+  </MarkContext.Provider>
 }

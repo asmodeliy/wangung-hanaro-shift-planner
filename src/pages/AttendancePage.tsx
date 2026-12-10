@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { api, messageOf, request } from '../lib/api'
+import { askConfirm, toast } from '../lib/ui'
+import { PageHead } from '../components/PageHead'
 
 type AttendanceRow = {
   employeeId: number | null
@@ -156,22 +159,29 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
     && (dateFilter === 'all' || row.date === dateFilter),
   ), [scopedResult, filter, dateFilter])
 
+  // 이력을 빠르게 바꿔 고를 때 늦게 도착한 결과가 덮어쓰지 않게 한다.
+  const reportTicket = useRef(0)
   const loadSavedReport = async (id?: number | string) => {
-    const listResponse = await fetch('/api/attendance/reports', { credentials: 'same-origin' })
-    if (!listResponse.ok) throw new Error('저장된 근태 이력을 불러오지 못했습니다.')
-    const savedReports = await listResponse.json() as SavedReport[]
+    const mine = ++reportTicket.current
+    const savedReports = await api<SavedReport[]>('/api/attendance/reports')
+    if (mine !== reportTicket.current) return
     setReports(savedReports)
     const targetId = id ? String(id) : String(savedReports[0]?.id ?? '')
     setSelectedReportId(targetId)
     if (!targetId) { setResult(null); return }
-    const response = await fetch(`/api/attendance/reports/${targetId}`, { credentials: 'same-origin' })
-    if (!response.ok) throw new Error('선택한 근태 이력을 불러오지 못했습니다.')
-    const saved = await response.json() as { result: AttendanceResult }
+    const saved = await api<{ result: AttendanceResult }>(`/api/attendance/reports/${targetId}`)
+    if (mine !== reportTicket.current) return
     setResult(saved.result)
     if (saved.result.graceMinutes !== undefined) setGraceMinutes(saved.result.graceMinutes)
     if (saved.result.overtimeThresholdMinutes !== undefined) setOvertimeThresholdMinutes(saved.result.overtimeThresholdMinutes)
     if (saved.result.overtimeRoundMinutes !== undefined) setOvertimeRoundMinutes(saved.result.overtimeRoundMinutes)
     setDateFilter('all')
+  }
+  const openReport = async (id: string) => {
+    if (hasUnsavedActual && !await askConfirm({ title: '저장하지 않은 실근무 수정이 있습니다', message: '다른 이력을 열면 수정한 내용이 사라집니다.', confirmLabel: '다른 이력 열기', tone: 'danger' })) return
+    setSelectedReportId(id)
+    setError('')
+    await loadSavedReport(id).catch(cause => setError(messageOf(cause, '근태 이력을 불러오지 못했습니다.')))
   }
 
   const recompareSavedReport = async (actualShifts?: ActualShift[]) => {
@@ -179,15 +189,12 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
     setRecompareBusy(true)
     setError('')
     try {
-      const response = await fetch(`/api/attendance/reports/${selectedReportId}/recompare`, {
-        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ graceMinutes, overtimeThresholdMinutes, overtimeRoundMinutes, ...(actualShifts ? { actualShifts } : {}) }),
+      const comparison = await api<AttendanceResult>(`/api/attendance/reports/${selectedReportId}/recompare`, {
+        method: 'POST', body: JSON.stringify({ graceMinutes, overtimeThresholdMinutes, overtimeRoundMinutes, ...(actualShifts ? { actualShifts } : {}) }),
       })
-      const body = await response.json().catch(() => null) as AttendanceResult | { error?: string } | null
-      if (!response.ok) throw new Error(body && 'error' in body && body.error ? body.error : `근태 재비교에 실패했습니다. (${response.status})`)
-      const comparison = body as AttendanceResult
       setResult(comparison)
       await loadSavedReport(comparison.reportId)
+      toast(actualShifts ? '실제 근무를 저장하고 다시 계산했습니다.' : '현재 근무표로 다시 비교했습니다.')
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '근태 재비교 중 오류가 발생했습니다.')
     } finally {
@@ -202,18 +209,14 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
         if (active && savedFile) { setFile(savedFile); setUploadSaved(true) }
       })
       .catch(() => { if (active) setError('이 브라우저에 저장한 근태 파일을 불러오지 못했습니다. 파일을 다시 선택해 주세요.') })
-    void fetch('/api/attendance/reports', { credentials: 'same-origin' })
-      .then(async response => {
-        if (!response.ok) throw new Error('저장된 근태 이력을 불러오지 못했습니다.')
-        const savedReports = await response.json() as SavedReport[]
+    void api<SavedReport[]>('/api/attendance/reports')
+      .then(async savedReports => {
         if (!active) return
         setReports(savedReports)
         const latestId = savedReports[0]?.id
         if (!latestId) return
         setSelectedReportId(String(latestId))
-        const latestResponse = await fetch(`/api/attendance/reports/${latestId}`, { credentials: 'same-origin' })
-        if (!latestResponse.ok) throw new Error('최근 근태 이력을 불러오지 못했습니다.')
-        const saved = await latestResponse.json() as { result: AttendanceResult }
+        const saved = await api<{ result: AttendanceResult }>(`/api/attendance/reports/${latestId}`)
         if (active) setResult(saved.result)
       })
       .catch(cause => { if (active) setError(cause instanceof Error ? cause.message : '저장된 근태 이력을 불러오지 못했습니다.') })
@@ -243,18 +246,15 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
     setBusy(true)
     setError('')
     try {
-      const response = await fetch(`/api/attendance/compare?graceMinutes=${graceMinutes}&overtimeThresholdMinutes=${overtimeThresholdMinutes}&overtimeRoundMinutes=${overtimeRoundMinutes}${uploadMonth ? `&month=${encodeURIComponent(uploadMonth)}` : ''}`, {
+      const comparison = await api<AttendanceResult>(`/api/attendance/compare?graceMinutes=${graceMinutes}&overtimeThresholdMinutes=${overtimeThresholdMinutes}&overtimeRoundMinutes=${overtimeRoundMinutes}${uploadMonth ? `&month=${encodeURIComponent(uploadMonth)}` : ''}`, {
         method: 'POST',
-        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) },
         body: file,
       })
-      const body = await response.json().catch(() => null) as AttendanceResult | { error?: string } | null
-      if (!response.ok) throw new Error(body && 'error' in body && body.error ? body.error : `근태 비교에 실패했습니다. (${response.status})`)
-      const comparison = body as AttendanceResult
       setResult(comparison)
       setDateFilter('all')
-      await storePendingUpload(null)
+      await storePendingUpload(null).catch(() => { /* 비교는 끝났으므로 임시 파일 정리 실패는 무시한다. */ })
+      setFile(null)
       setUploadSaved(false)
       await loadSavedReport(comparison.reportId)
     } catch (cause) {
@@ -269,16 +269,10 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
     setExportBusy(true)
     setError('')
     try {
-      const response = await fetch(format === 'hwpx' ? '/api/attendance/overtime-hwpx' : '/api/attendance/overtime-sheet', {
+      const response = await request(format === 'hwpx' ? '/api/attendance/overtime-hwpx' : '/api/attendance/overtime-sheet', {
         method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ from: scopedResult.from, to: scopedResult.to, overtime: scopedResult.overtime, ...(employeeId === undefined ? {} : { employeeId }) }),
       })
-      if (!response.ok) {
-        const body = await response.json().catch(() => null) as { error?: string } | null
-        throw new Error(body?.error || `시간외 근무 기록부를 만들지 못했습니다. (${response.status})`)
-      }
       const blob = await response.blob()
       const url = URL.createObjectURL(blob)
       const anchor = document.createElement('a')
@@ -295,9 +289,7 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
   }
 
   return <>
-    <header className="page-head">
-      <div><h1>근태 모니터링</h1><p>지문 근태등록 파일을 근무표와 비교해 출근·퇴근 상태와 확인할 항목을 살펴봅니다.</p></div>
-    </header>
+    <PageHead title="근태 모니터링" description="지문 근태 파일을 근무표와 비교해 확인할 항목을 찾습니다."/>
 
     <section className="panel pad attendance-upload">
       <div className="section-head"><div><h2>근태 파일 비교</h2><p className="muted small">구형 엑셀 .xls와 .xlsx를 지원합니다. 선택한 파일은 이 브라우저에 임시 저장되고, 비교 결과는 서버에 최근 24개까지 저장됩니다.</p></div></div>
@@ -321,11 +313,11 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
       </div>
       {file && <div className="attendance-selected"><span><b>{file.name}</b><small>{(file.size / 1024).toFixed(1)}KB{uploadSaved ? ' · 이 브라우저에 저장됨' : ''}</small></span><button type="button" className="btn btn-ghost btn-sm" onClick={() => chooseFile(null)}>파일 변경</button></div>}
       {reports.length > 0 && <label className="field attendance-history">저장된 비교 이력
-        <select value={selectedReportId} onChange={event => { if (hasUnsavedActual && !window.confirm('저장하지 않은 실제 근무 수정이 있습니다. 다른 이력을 열까요?')) return; const id = event.target.value; setSelectedReportId(id); void loadSavedReport(id).catch(cause => setError(cause instanceof Error ? cause.message : '근태 이력을 불러오지 못했습니다.')) }}>
+        <select value={selectedReportId} onChange={event => void openReport(event.target.value)}>
           {reports.map(report => <option key={report.id} value={report.id}>{report.fromDate} ~ {report.toDate} · {report.fileName} · {new Date(report.createdAt).toLocaleString('ko-KR')}</option>)}
         </select>
       </label>}
-      {reports.length > 0 && <div className="attendance-selected"><span><b>선택한 출퇴근 기록 재비교</b><small>현재 계획표와 저장된 실제 근무 수정, 위의 기준으로 새 이력을 만듭니다.</small></span><button className="btn btn-secondary btn-sm" type="button" disabled={!selectedReportId || loadingSaved || recompareBusy || hasUnsavedActual} onClick={() => void recompareSavedReport()}>{recompareBusy ? '현재 근무표로 다시 계산 중…' : '현재 근무표로 재비교'}</button></div>}
+      {reports.length > 0 && <div className="attendance-selected"><span><b>선택한 출퇴근 기록 재비교</b><small>현재 계획표와 저장된 실제 근무 수정, 위의 기준으로 새 이력을 만듭니다.</small></span><button className="btn btn-sm" type="button" disabled={!selectedReportId || loadingSaved || recompareBusy || hasUnsavedActual} onClick={() => void recompareSavedReport()}>{recompareBusy ? '현재 근무표로 다시 계산 중…' : '현재 근무표로 재비교'}</button></div>}
       {error && <div className="alert alert-error" role="alert"><p>{error}</p></div>}
       {loadingSaved && <p className="muted small attendance-note">저장된 근태 이력을 불러오는 중…</p>}
       <p className="muted small attendance-note">비교할 월을 선택하면 파일에 있는 해당 월의 첫날부터 마지막 날까지 비교합니다. 비워두면 파일의 전체 기간을 비교합니다. 파일에 없는 기간은 비교하지 않습니다. 선택한 파일은 새로고침 후에도 이 브라우저에서 이어서 사용할 수 있습니다. 시간외 분은 설정한 단위로 버림 처리하며 0분이면 원래 분을 유지합니다. 실제 일정이 과거 근무표와 다르면 운영 설정에서 해당 날짜를 수정 허용한 뒤 근무표를 고쳐 다시 비교하세요.</p>
@@ -359,13 +351,13 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
             : `이 비교 결과에 실근무 수정 ${(scopedResult.actualShifts ?? []).filter(shift => shift.date >= scopedResult.from && shift.date <= scopedResult.to).length}건 반영`}</p>
           {hasUnsavedActual && <button className="btn btn-primary btn-sm" type="button" disabled={recompareBusy} onClick={() => void recompareSavedReport(actualDraft)}>{recompareBusy ? '저장 및 재계산 중…' : '실제 근무 저장 및 재계산'}</button>}
           {scopedResult.overtime.length > 0 && <button className="btn btn-primary btn-sm" type="button" disabled={exportBusy || hasUnsavedActual} onClick={() => void downloadOvertimeSheet()}>{exportBusy ? '기록부 만드는 중…' : `시간외 근무 기록부 엑셀 다운로드 (${scopedResult.overtime.length}건)`}</button>}
-          {scopedResult.overtime.length > 0 && <button className="btn btn-secondary btn-sm" type="button" disabled={exportBusy || hasUnsavedActual} onClick={() => void downloadOvertimeSheet(undefined, 'hwpx')}>시간외근무명령부 한글 다운로드</button>}
+          {scopedResult.overtime.length > 0 && <button className="btn btn-sm" type="button" disabled={exportBusy || hasUnsavedActual} onClick={() => void downloadOvertimeSheet(undefined, 'hwpx')}>시간외근무명령부 한글 다운로드</button>}
           <div className="attendance-filters">
             <label className="field">결과 보기<select value={filter} onChange={event => setFilter(event.target.value as typeof filter)}><option value="all">전체 결과</option><option value="review">확인 필요</option></select></label>
             {dates.length > 1 && <label className="field">날짜<select value={dateFilter} onChange={event => setDateFilter(event.target.value)}><option value="all">전체 기간</option>{dates.map(date => <option key={date} value={date}>{dateLabel(date)}</option>)}</select></label>}
           </div>
         </div>
-        {visibleRows.length ? <div className="attendance-table-wrap"><table className="attendance-table">
+        {visibleRows.length ? <div className="table-wrap"><table className="data-table attendance-table">
           <thead><tr><th scope="col">날짜</th><th scope="col">직원</th><th scope="col">근무 계획</th><th scope="col">실제 근무</th><th scope="col">지문 기록</th><th scope="col">판정</th></tr></thead>
           <tbody>{visibleRows.map((row, index) => <tr key={`${row.date}:${row.employeeId ?? row.employeeName}:${index}`}>
             <td>{dateLabel(row.date)}</td><th scope="row">{row.employeeName}</th>
@@ -379,7 +371,7 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
 
       {scopedResult.overtime.length > 0 && <section className="panel pad attendance-overtime-people">
         <h2>개인별 시간외 근무 기록부</h2>
-        <ul>{overtimePeople.map(person => <li key={person.employeeId}><span><b>{person.employeeName}</b><small>{person.count}건</small></span><button className="btn btn-secondary btn-sm" type="button" disabled={exportBusy || hasUnsavedActual} onClick={() => void downloadOvertimeSheet(person.employeeId)}>{person.employeeName} 엑셀</button><button className="btn btn-secondary btn-sm" type="button" disabled={exportBusy || hasUnsavedActual} onClick={() => void downloadOvertimeSheet(person.employeeId, 'hwpx')}>{person.employeeName} 한글</button></li>)}</ul>
+        <ul>{overtimePeople.map(person => <li key={person.employeeId}><span><b>{person.employeeName}</b><small>{person.count}건</small></span><button className="btn btn-sm" type="button" disabled={exportBusy || hasUnsavedActual} onClick={() => void downloadOvertimeSheet(person.employeeId)}>{person.employeeName} 엑셀</button><button className="btn btn-sm" type="button" disabled={exportBusy || hasUnsavedActual} onClick={() => void downloadOvertimeSheet(person.employeeId, 'hwpx')}>{person.employeeName} 한글</button></li>)}</ul>
       </section>}
 
       {scopedResult.unmatched.length > 0 && <section className="panel pad attendance-unmatched">

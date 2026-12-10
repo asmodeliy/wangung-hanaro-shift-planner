@@ -19,3 +19,4 @@ work/
 .claude/
 skills-lock.json
 .env*
+.vercel

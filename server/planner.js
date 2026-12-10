@@ -695,7 +695,10 @@ export async function generateSchedule(input) {
   // balance weekend rest or shift rotation, so every option was reported as
   // unfinished. Give the optimization pass a useful budget while keeping the
   // worker/API timeout below its existing 55-second ceiling.
-  const finalTimeLimit = quickAlternativeSearch ? 22 : 25
+  // 이 마지막 단계는 형평성을 다듬는 용도라 대개 제한 시간을 다 쓴다. 규칙 충족 여부를
+  // 정하는 앞 단계는 그대로 두고, 테스트에서는 PLANNER_POLISH_SECONDS로 이 단계만 줄인다.
+  const polishCap = Number(process.env.PLANNER_POLISH_SECONDS) || Infinity
+  const finalTimeLimit = Math.min(quickAlternativeSearch ? 22 : 25, polishCap)
   const mipGap = quickAlternativeSearch ? 0.05 : 0.02
   const weightedRuleViolations = ruleViolationSlacks.map(({ priorityKey, ...item }) => ({ ...item, coef: 10_000 * priorityFactor(rules, priorityKey ?? 'employeeRules') }))
   const priorityRanked = (items, ruleKey, baseWeight) => items.map(item => ({ ...item, coef: baseWeight * priorityFactor(rules, ruleKey) }))

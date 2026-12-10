@@ -1,3 +1,4 @@
+import './test-clock.js'
 import { after, before, test as nodeTest } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -24,7 +25,7 @@ before(async () => {
   folder = await mkdtemp(path.join(os.tmpdir(), 'shift-planner-api-test-'))
   const employees = Array.from({ length: 7 }, (_, index) => ({ name: `테스트 직원${index + 1}`, employmentType: index < 3 ? '정규직' : '계약직' }))
   await writeFile(path.join(folder, 'initial-employees.json'), JSON.stringify(employees))
-  child = spawn(existsSync(systemNode) ? systemNode : process.execPath, ['server/index.js'], { env: { ...process.env, DATABASE_URL: process.env.TEST_DATABASE_URL, DATA_DIR: folder, PORT: '0', HOST: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'pipe'] })
+  child = spawn(existsSync(systemNode) ? systemNode : process.execPath, ['--import', './server/test-clock.js', 'server/index.js'], { env: { ...process.env, MAIL_DRY_RUN: '1', PLANNER_POLISH_SECONDS: '8', DATABASE_URL: process.env.TEST_DATABASE_URL, DATA_DIR: folder, PORT: '0', HOST: '127.0.0.1' }, stdio: ['ignore', 'pipe', 'pipe'] })
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Test server did not start')), 30000)
     child.stdout.on('data', buffer => { const match = buffer.toString().match(/http:\/\/127\.0\.0\.1:(\d+)/); if (match) { baseUrl = `http://127.0.0.1:${match[1]}`; clearTimeout(timer); resolve() } })
@@ -198,14 +199,14 @@ test('holiday endpoint includes stored custom holidays', async () => {
   assert.ok(response.data.some(holiday => holiday.date === '2026-12-31' && holiday.name === '추가 공휴일'))
 })
 test('employee can submit a request and resubmitting cannot revoke manager approval', async () => {
-  const date = '2026-12-18'
+  const date = '2026-11-18'
   assert.equal((await call('/api/users/employee/1', 'PUT', { username: 'requeststaff', password: 'request-staff-test-pass' })).status, 200)
   const adminCookie = cookie
   const login = await call('/api/auth/login', 'POST', { username: 'requeststaff', password: 'request-staff-test-pass' }, false)
   assert.equal(login.status, 200)
   cookie = login.cookie
   assert.equal((await call('/api/requests', 'POST', { dates: [date] })).status, 201)
-  const request = (await call('/api/requests?month=2026-12')).data[0]
+  const request = (await call('/api/requests?month=2026-11')).data[0]
   assert.deepEqual({ employeeId: request.employeeId, employeeName: request.employeeName, date: request.date, status: request.status }, { employeeId: 1, employeeName: '테스트 직원1', date, status: 'pending' })
 
   cookie = adminCookie
@@ -213,7 +214,7 @@ test('employee can submit a request and resubmitting cannot revoke manager appro
   cookie = login.cookie
   assert.equal((await call('/api/requests', 'POST', { dates: [date] })).status, 201)
   cookie = adminCookie
-  assert.equal((await call('/api/requests?month=2026-12')).data[0].status, 'approved')
+  assert.equal((await call('/api/requests?month=2026-11')).data[0].status, 'approved')
 })
 test('manual assignments below three workers are saved and reported as a validation issue', async () => {
   const date = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10)
@@ -317,7 +318,7 @@ test('manager gets distinct complete automatic schedule options and can apply on
   assert.ok(result.data.options.every(option => option.shifts.length === 7 * 31))
   assert.ok(result.data.options.every(option => !option.warnings.some(warning => /정규직 없음|동시휴무 제한 위반|미편성/.test(warning))), JSON.stringify(result.data.options.map(option => ({ warnings: option.warnings, issues: option.issues }))))
   for (const date of Array.from({ length: 31 }, (_, index) => `${month}-${String(index + 1).padStart(2, '0')}`).filter(date => [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay()))) {
-    assert.ok(result.data.options.every(option => option.shifts.filter(shift => shift.date === date && shift.code === 'full' && shift.employeeId <= 3).length === 1), `${date} should have exactly one regular full shift`)
+    assert.ok(result.data.options.every(option => option.shifts.filter(shift => shift.date === date && shift.code === 'full' && shift.employeeId <= 3).length <= 1), `${date} should have at most one full shift`)
   }
   for (const option of result.data.options) {
     for (const shift of option.shifts.filter(item => item.code === 'full')) {
@@ -339,7 +340,10 @@ test('manager gets distinct complete automatic schedule options and can apply on
     sunday.setUTCDate(sunday.getUTCDate() + 1)
     const sundayKey = sunday.toISOString().slice(0, 10)
     if (!sundayKey.startsWith(`${month}-`)) continue
-    for (const option of result.data.options) assert.notEqual(option.shifts.find(shift => shift.date === saturday && shift.code === 'full')?.employeeId, option.shifts.find(shift => shift.date === sundayKey && shift.code === 'full')?.employeeId, `${saturday} and ${sundayKey} must have different regular employees`)
+    for (const option of result.data.options) {
+      const onFull = date => option.shifts.find(shift => shift.date === date && shift.code === 'full')?.employeeId
+      if (onFull(saturday) !== undefined) assert.notEqual(onFull(saturday), onFull(sundayKey), `${saturday} and ${sundayKey} must have different regular employees`)
+    }
   }
   assert.ok(result.data.explored >= 3 && result.data.explored <= 6, 'the search may explore a second batch to replace rejected candidates')
   assert.equal(result.data.nextOffset, result.data.explored)
@@ -352,13 +356,13 @@ test('manager gets distinct complete automatic schedule options and can apply on
   const allRegularOff = result.data.options[0].shifts.map(shift => shift.employeeId <= 3 && shift.date === `${month}-10` ? { ...shift, code: 'off' } : shift)
   const invalidApply = await call('/api/shifts/apply-option', 'POST', { month, mode: 'replace', shifts: allRegularOff, revision: result.data.revision })
   assert.equal(invalidApply.status, 422)
-  assert.match(invalidApply.data.error, /정규직 전원이 쉬는 날짜/)
+  assert.match(invalidApply.data.error, /정규직 (전원이 쉬는 날짜|동시휴무)/)
   assert.equal((await call(`/api/shifts?month=${month}`)).data.length, 0, 'invalid options must not be saved')
-  const saturdayFull = result.data.options[0].shifts.find(shift => shift.date === '2026-12-05' && shift.code === 'full')
-  const sundayFull = result.data.options[0].shifts.find(shift => shift.date === '2026-12-06' && shift.code === 'full')
+  // 주말 종일은 선택 배정이므로, 연속 종일 거절을 확인할 두 사람은 근무표에서 직접 고른다.
+  const saturdayFull = result.data.options[0].shifts.find(shift => shift.date === '2026-12-05' && shift.code !== 'off' && shift.employeeId <= 3)
   const consecutiveFull = result.data.options[0].shifts.map(shift => {
-    if (shift.date === '2026-12-06' && shift.employeeId === sundayFull.employeeId) return { ...shift, code: 'open' }
-    if (shift.date === '2026-12-06' && shift.employeeId === saturdayFull.employeeId) return { ...shift, code: 'full' }
+    if (shift.employeeId === saturdayFull.employeeId && ['2026-12-05', '2026-12-06'].includes(shift.date)) return { ...shift, code: 'full' }
+    if (['2026-12-05', '2026-12-06'].includes(shift.date) && shift.code === 'full') return { ...shift, code: 'open' }
     return shift
   })
   const invalidWeekendApply = await call('/api/shifts/apply-option', 'POST', { month, mode: 'replace', shifts: consecutiveFull, revision: result.data.revision, confirmIssues: true })
@@ -399,7 +403,7 @@ test('manager can review and explicitly apply the closest option when rules conf
     const allRegularOff = options.data.options[0].shifts.map(shift => shift.date === '2026-12-10' && shift.employeeId <= 3 ? { ...shift, code: 'off' } : shift)
     const forcedViolation = await call('/api/shifts/apply-option', 'POST', { month: '2026-12', mode: 'replace', shifts: allRegularOff, revision: options.data.revision, confirmIssues: true })
     assert.equal(forcedViolation.status, 422)
-    assert.match(forcedViolation.data.error, /정규직 전원이 쉬는 날짜/)
+    assert.match(forcedViolation.data.error, /정규직 (전원이 쉬는 날짜|동시휴무)/)
     assert.deepEqual((await call('/api/shifts?month=2026-12')).data, beforeRows, 'even confirmed options cannot violate regular coverage')
     const applied = await call('/api/shifts/apply-option', 'POST', { month: '2026-12', mode: 'replace', shifts: options.data.options[0].shifts, revision: options.data.revision, confirmIssues: true })
     assert.equal(applied.status, 200)
@@ -434,7 +438,7 @@ test('manager can configure every additional automatic scheduling rule', async (
     rulePriorities: { ...original.operations.rulePriorities, weekendRegularFullShift: 1, approvedRequests: 18 },
   }
   assert.equal((await call('/api/settings', 'PUT', { ...original, operations })).status, 200)
-  assert.deepEqual((await call('/api/settings')).data.operations, { ...operations, allowFullShiftGeneration: false })
+  assert.deepEqual((await call('/api/settings')).data.operations, operations)
   assert.equal((await call('/api/settings', 'PUT', { ...original, operations: { ...operations, monthlyRestMode: 'invalid' } })).status, 400)
   assert.equal((await call('/api/settings', 'PUT', { ...original, operations: { ...operations, monthlyRestDays: 32 } })).status, 400)
   assert.equal((await call('/api/settings', 'PUT', { ...original, operations: { ...operations, approvedWishWeight: -1 } })).status, 400)
@@ -478,6 +482,7 @@ test('partial saved shift-time settings are safely filled with defaults', async 
     open: { regular: { start: '08:00', end: '17:00' }, contract: { start: '08:30', end: '17:30' } },
     close: { regular: { start: '11:00', end: '20:00' }, contract: { start: '11:00', end: '20:00' } },
     produceOpen: { start: '08:00', end: '17:00' },
+    compose: { start: '09:30', end: '18:30' },
   })
   assert.equal((await call('/api/settings', 'PUT', original)).status, 200)
 })
@@ -541,6 +546,7 @@ test('schedule exports omit inactive employees even when old shifts and store du
 
   assert.equal((await call('/api/shifts', 'PUT', { employeeId: 1, date, code: 'open' })).status, 200)
   assert.equal((await call(`/api/store-duties/${date}`, 'PUT', { period: 'morning', employeeId: 1 })).status, 200)
+  const firstName = (await call('/api/employees')).data.find(item => item.id === 1).name
   const layouts = ['table', 'calendar']
   const bases = ['planned', 'actual']
   const baseline = new Map()
@@ -563,13 +569,121 @@ test('schedule exports omit inactive employees even when old shifts and store du
     await workbook.xlsx.load(await download('xlsx', layout, basis))
     const sheet = workbook.worksheets[0]
     const text = JSON.stringify(sheet.getSheetValues())
-    assert.match(text, /테스트 직원1/)
+    assert.ok(text.includes(firstName), `${firstName} 누락`)
     assert.doesNotMatch(text, /퇴사테스트|퇴\\n사\\n테\\n스\\n트/)
     if (layout === 'table') {
-      assert.equal(sheet.getCell('A12').value, '출근 인원')
-      assert.equal(sheet.getCell('F12').value, 1)
+      let totalRow
+      sheet.eachRow(row => { if (row.getCell(1).value === '출근 인원') totalRow = row })
+      assert.equal(totalRow?.getCell(6).value, 1)
     }
   }
   assert.ok((await call(`/api/shifts?month=${month}`)).data.some(shift => shift.employeeId === employeeId && shift.code === 'close'))
   assert.equal((await call('/api/settings')).data.storeDuties[date].afternoon, employeeId)
+})
+
+test('칸 하나를 먼저 고정한 달에서도 입력된 칸 고정은 나머지를 모두 고정한다', async () => {
+  const month = '2027-02'
+  for (const employeeId of [1, 2]) assert.equal((await call('/api/shifts', 'PUT', { employeeId, date: `${month}-03`, code: 'open' })).status, 200)
+  assert.equal((await call('/api/shifts/lock-cell', 'POST', { employeeId: 1, date: `${month}-03`, locked: true })).status, 200)
+  const result = await call('/api/shifts/lock-existing', 'POST', { month })
+  assert.equal(result.status, 200)
+  assert.deepEqual([result.data.locked, result.data.added], [2, 1])
+  assert.ok((await call(`/api/shifts?month=${month}`)).data.every(shift => shift.locked))
+})
+test('희망휴무 승인을 취소하면 승인 때 넣은 고정 휴무가 사라진다', async () => {
+  const date = '2027-03-10'
+  assert.equal((await call('/api/requests', 'POST', { employeeId: 2, dates: [date] })).status, 201)
+  const [request] = (await call('/api/requests?month=2027-03')).data
+  assert.equal((await call(`/api/requests/${request.id}`, 'PATCH', { status: 'approved' })).status, 200)
+  assert.equal((await call('/api/shifts?month=2027-03')).data[0].locked, true)
+  assert.equal((await call(`/api/requests/${request.id}`, 'PATCH', { status: 'rejected' })).status, 200)
+  assert.deepEqual((await call('/api/shifts?month=2027-03')).data, [])
+  assert.equal((await call(`/api/requests/${request.id}`, 'PATCH', { status: 'approved' })).status, 200)
+  assert.equal((await call(`/api/requests/${request.id}`, 'DELETE')).status, 204)
+  assert.deepEqual((await call('/api/shifts?month=2027-03')).data, [])
+})
+test('지난 날짜에는 희망휴무를 신청할 수 없고 잘못된 번호는 404다', async () => {
+  const response = await call('/api/requests', 'POST', { employeeId: 2, dates: ['2026-09-01'] })
+  assert.equal(response.status, 400)
+  assert.match(response.data.error, /지난 날짜/)
+  assert.equal((await call('/api/requests/abc', 'DELETE')).status, 404)
+  assert.equal((await call('/api/employees/abc', 'DELETE')).status, 404)
+})
+test('한 달의 근무를 고쳐도 다른 달의 확정은 유지된다', async () => {
+  for (const month of ['2027-04', '2027-05']) {
+    const first = await call('/api/shifts/confirm', 'POST', { month })
+    assert.equal((await call('/api/shifts/confirm', 'POST', { month, acknowledgement: first.data.acknowledgement })).status, 200)
+  }
+  assert.equal((await call('/api/shifts', 'PUT', { employeeId: 1, date: '2027-04-02', code: 'open' })).status, 200)
+  const { confirmedMonths } = (await call('/api/settings')).data
+  assert.ok(!confirmedMonths.includes('2027-04'))
+  assert.ok(confirmedMonths.includes('2027-05'))
+})
+test('지난 근무 기록이 있는 직원은 삭제되지 않고, 기록이 없으면 설정 참조까지 정리된다', async () => {
+  const worker = (await call('/api/employees', 'POST', { name: '기록 있는 직원', employmentType: '계약직' })).data
+  const original = (await call('/api/settings')).data
+  assert.equal((await call('/api/settings', 'PUT', { editablePastShiftDates: ['2026-09-15'] })).status, 200)
+  assert.equal((await call('/api/shifts', 'PUT', { employeeId: worker.id, date: '2026-09-15', code: 'open' })).status, 200)
+  const blocked = await call(`/api/employees/${worker.id}`, 'DELETE')
+  assert.equal(blocked.status, 409)
+  assert.match(blocked.data.error, /지난 근무 기록/)
+  const fresh = (await call('/api/employees', 'POST', { name: '신규 직원', employmentType: '계약직' })).data
+  await call('/api/settings', 'PUT', { daysOffPairs: [{ employeeIds: [1, fresh.id] }], storeDutyGroups: { office: [fresh.id] } })
+  assert.equal((await call(`/api/employees/${fresh.id}`, 'DELETE')).status, 204)
+  const settings = (await call('/api/settings')).data
+  assert.ok(settings.daysOffPairs.every(pair => !pair.employeeIds.includes(fresh.id)))
+  assert.ok(!settings.storeDutyGroups.office.includes(fresh.id))
+  await call('/api/settings', 'PUT', original)
+  await call(`/api/employees/${worker.id}`, 'PUT', { name: '기록 있는 직원', employmentType: '계약직', active: false })
+})
+test('피드백은 저장되고 관리자가 답변하면 입력한 메일로 보낸 시각이 남는다', async () => {
+  const form = () => {
+    const body = new FormData()
+    for (const [key, value] of Object.entries({ category: 'bug', page: 'schedule', area: '자동 편성', detail: '', title: '확인 부탁', description: '열 글자 이상의 설명입니다.' })) body.set(key, value)
+    return body
+  }
+  assert.equal((await callRaw('/api/feedback', 'POST', form())).status, 400, '답변 메일은 필수')
+  const body = form()
+  body.set('replyEmail', 'staff@example.com')
+  const created = await callRaw('/api/feedback', 'POST', body)
+  assert.equal(created.status, 201)
+  assert.equal(created.data.mailed, true)
+  assert.equal((await call('/api/feedback/status')).data.replyEmail, 'staff@example.com')
+  assert.equal((await call(`/api/feedback/${created.data.id}`, 'PATCH', { status: 'done', reply: '', notify: true })).status, 400)
+  const replied = await call(`/api/feedback/${created.data.id}`, 'PATCH', { status: 'done', reply: '수정했습니다.', notify: true })
+  assert.equal(replied.status, 200)
+  assert.equal(replied.data.mailed, true)
+  assert.ok(replied.data.item.repliedAt)
+  assert.equal((await call('/api/feedback')).data[0].status, 'done')
+})
+test('근무표에서 표시한 칸은 이름과 현재 근무를 서버가 채워 저장한다', async () => {
+  const [employee] = (await call('/api/employees')).data
+  const form = marks => {
+    const body = new FormData()
+    for (const [key, value] of Object.entries({ category: 'bug', page: 'schedule', area: '달력·근무표 표시', detail: '', title: '인원이 안 맞아요', description: '표시한 칸을 확인해 주세요.', replyEmail: 'staff@example.com', marks })) body.set(key, value)
+    return body
+  }
+  assert.equal((await callRaw('/api/feedback', 'POST', form('[{"date":"2026-13-01","employeeId":null}]'))).status, 400)
+  assert.equal((await callRaw('/api/feedback', 'POST', form('not-json'))).status, 400)
+  const marks = JSON.stringify([{ date: '2026-11-05', employeeId: employee.id, name: '조작한 이름' }, { date: '2026-11-06', employeeId: null }])
+  assert.equal((await callRaw('/api/feedback', 'POST', form(marks))).status, 201)
+  const [saved] = (await call('/api/feedback')).data
+  assert.deepEqual(saved.marks.map(mark => [mark.date, mark.name]), [['2026-11-05', employee.name], ['2026-11-06', '전체']])
+})
+test('직원 비밀번호를 바꾸면 기존 로그인은 끊기고, 직원은 남의 피드백을 보지 못한다', async () => {
+  assert.equal((await call('/api/users/employee/3', 'PUT', { username: 'sessionstaff', password: 'session-staff-pass-1' })).status, 200)
+  const login = await call('/api/auth/login', 'POST', { username: 'sessionstaff', password: 'session-staff-pass-1' }, false)
+  const asStaff = (url, method) => fetch(baseUrl + url, { method, headers: { Cookie: login.cookie } })
+  assert.deepEqual(await (await asStaff('/api/feedback')).json(), [])
+  assert.equal((await asStaff('/api/feedback/1', 'PATCH')).status, 403)
+  assert.equal((await call('/api/users/employee/3', 'PUT', { username: 'sessionstaff', password: 'session-staff-pass-2' })).status, 200)
+  assert.equal((await asStaff('/api/auth/me')).status, 401)
+})
+test('깨진 쿠키·본문과 없는 주소는 500이 아니다, 로그인 실패가 반복되면 막는다', async () => {
+  assert.equal((await fetch(`${baseUrl}/api/auth/me`, { headers: { Cookie: 'hanaro_session=%E0%A4%A' } })).status, 401)
+  assert.equal((await callRaw('/api/shifts', 'PUT', '{broken', { 'Content-Type': 'application/json' })).status, 400)
+  assert.equal((await call('/api/does-not-exist')).status, 404)
+  const attempt = () => call('/api/auth/login', 'POST', { username: 'lockout-probe', password: 'wrong-password' }, false)
+  for (let index = 0; index < 10; index += 1) assert.equal((await attempt()).status, 401)
+  assert.equal((await attempt()).status, 429)
 })

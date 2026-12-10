@@ -1,8 +1,13 @@
 import { useEffect, useState } from 'react'
 import type { AppState } from '../hooks/useApp'
-import type { NumericOperation, Operations, RulePriorityKey, Settings, Times } from '../types'
+import type { Employee, NumericOperation, Operations, RulePriorityKey, Settings, Times } from '../types'
 import { monthKey, monthLabel, shiftTime, shiftTimeGroup } from '../lib/schedule'
-import { AdminAccountsPanel, PairAdder } from '../components/dialogs'
+import { api, messageOf } from '../lib/api'
+import { toast, toastError } from '../lib/ui'
+import { AdminAccountsPanel } from '../components/AdminAccountsPanel'
+import { MonthStepper } from '../components/MonthStepper'
+import { PageHead } from '../components/PageHead'
+import { NumberInput } from '../components/ui/NumberInput'
 
 const combinedFields: [NumericOperation, string][] = [
   ['weekdayTarget', '평일 목표 출근'], ['weekdayMinimum', '평일 최소 출근'],
@@ -75,21 +80,55 @@ function DateList({ dates, emptyText, onRemove, suffix }: { dates: string[]; emp
   return <ul className="date-chips">{dates.map(date => <li key={date}><button type="button" onClick={() => onRemove(date)} title={suffix}>{date} <span aria-hidden="true">×</span></button></li>)}</ul>
 }
 
-export function SettingsPage({ app, onDirtyChange }: { app: AppState; onDirtyChange?: (dirty: boolean) => void }) {
-  const {
-    settings, setSettings, saveSettings, employees, activeEmployees, accounts, user, load, month, changeMonth, restTarget, holidays,
-    holidayDate, setHolidayDate, produceExceptionDate, setProduceExceptionDate, pastEditDate, setPastEditDate,
-  } = app
-  const [dirty, setDirty] = useState(false)
+function PairAdder({ employees, onAdd, existing }: { employees: Employee[]; onAdd: (pair: number[]) => void; existing: { employeeIds: number[] }[] }) {
+  const [one, setOne] = useState('')
+  const [two, setTwo] = useState('')
+  const pair = [Number(one), Number(two)]
+  const duplicate = Boolean(one && two) && existing.some(item => item.employeeIds.every(id => pair.includes(id)))
+  return <div className="inline">
+    <select aria-label="첫 번째 직원" value={one} onChange={event => setOne(event.target.value)}><option value="">직원 선택</option>{employees.map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}</select>
+    <span aria-hidden="true">↔</span>
+    <select aria-label="두 번째 직원" value={two} onChange={event => setTwo(event.target.value)}><option value="">직원 선택</option>{employees.filter(employee => String(employee.id) !== one).map(employee => <option key={employee.id} value={employee.id}>{employee.name}</option>)}</select>
+    <button type="button" className="btn btn-sm" disabled={!one || !two || one === two || duplicate} onClick={() => { onAdd(pair); setOne(''); setTwo('') }}>{duplicate ? '이미 있음' : '추가'}</button>
+  </div>
+}
+
+export function SettingsPage({ app, onDirtyChange }: { app: AppState; onDirtyChange: (dirty: boolean) => void }) {
+  const { settings: saved, load, loading, employees, activeEmployees, accounts, user, month, changeMonth, restTarget, holidays } = app
+  // 저장 전의 수정은 이 화면 안에서만 보관한다. 다른 화면이나 새로고침이 덮어쓰거나 가져가지 않는다.
+  const [edit, setEdit] = useState<{ base: Settings; draft: Settings } | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [holidayDate, setHolidayDate] = useState('')
+  const [produceExceptionDate, setProduceExceptionDate] = useState('')
+  const [pastEditDate, setPastEditDate] = useState('')
+  const settings = edit?.draft ?? saved
+  const dirty = edit !== null
   useEffect(() => {
-    onDirtyChange?.(dirty)
+    onDirtyChange(dirty)
     if (!dirty) return
-    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault() }
     window.addEventListener('beforeunload', warn)
-    return () => { window.removeEventListener('beforeunload', warn); onDirtyChange?.(false) }
+    return () => { window.removeEventListener('beforeunload', warn); onDirtyChange(false) }
   }, [dirty, onDirtyChange])
-  const update = (recipe: (value: Settings) => Settings) => { setSettings(recipe); setDirty(true) }
+  const update = (recipe: (value: Settings) => Settings) => setEdit(current => ({ base: current?.base ?? saved, draft: recipe(current?.draft ?? saved) }))
   const setOp = <K extends keyof Operations>(key: K, value: Operations[K]) => update(current => ({ ...current, operations: { ...current.operations, [key]: value } }))
+
+  const put = async (patch: Partial<Settings>, success: string) => {
+    setSaving(true)
+    try { await api('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }); await load(); toast(success); return true }
+    catch (error) { toastError(messageOf(error, '설정을 저장하지 못했습니다.')); return false }
+    finally { setSaving(false) }
+  }
+  const save = async () => {
+    if (!edit) return
+    // 바꾼 항목만 보낸다.
+    const keys = ['shiftTimes', 'storeDutyGroups', 'daysOffPairs', 'produceOpenExceptions', 'editablePastShiftDates', 'operations'] as const
+    const patch = Object.fromEntries(keys.filter(key => JSON.stringify(edit.draft[key]) !== JSON.stringify(edit.base[key])).map(key => [key, edit.draft[key]]))
+    if (await put(patch, '운영 설정을 저장했습니다.')) setEdit(null)
+  }
+  const saveHolidays = async (additionalHolidays: string[], success: string) => {
+    if (await put({ additionalHolidays }, success)) setHolidayDate('')
+  }
   const ops = settings.operations
   const key = monthKey(month)
   const monthHolidays = holidays.filter(item => item.date.startsWith(key))
@@ -98,21 +137,22 @@ export function SettingsPage({ app, onDirtyChange }: { app: AppState; onDirtyCha
   const activeContractEmployees = activeEmployees.filter(employee => employee.dutyType === 'support').length
   const sortedPriorityRows = [...priorityRows].sort((a, b) => ops.rulePriorities[a.key] - ops.rulePriorities[b.key] || a.title.localeCompare(b.title, 'ko'))
   const nameOf = (id: number) => employees.find(employee => employee.id === id)?.name ?? '직원'
-  const save = async () => { if (await saveSettings(settings)) setDirty(false) }
   const ruleSwitch = (title: string, checked: boolean, onChange: (value: boolean) => void) =>
     <label className="check"><input type="checkbox" aria-label={title} checked={checked} onChange={event => onChange(event.target.checked)}/><span>{checked ? '켜짐' : '꺼짐'}</span></label>
 
   return <>
-    <header className="page-head">
-      <div><h1>운영 설정</h1><p>근무시간과 일정 편성 조건을 관리합니다. 변경 후 저장을 눌러야 적용됩니다.</p></div>
-      <div className="page-actions">
-        <a className="btn" href="/api/settings/download" download>저장된 설정 내려받기</a>
-        {dirty && <span className="pill pill-warn">저장하지 않은 변경</span>}
-        <button className="btn btn-primary" onClick={() => void save()}>설정 저장</button>
-      </div>
-    </header>
+    <PageHead title="운영 설정" description="근무시간과 편성 조건을 관리합니다. 저장해야 적용됩니다.">
+      <a className="btn" href="/api/settings/download" download>설정 내려받기</a>
+      <button type="button" className="btn btn-primary" disabled={!dirty || saving} onClick={() => void save()}>{saving ? '저장 중…' : '설정 저장'}</button>
+    </PageHead>
 
-    <div className="settings-grid">
+    {dirty && <div className="savebar" role="status">
+      <span>저장하지 않은 변경이 있습니다.</span>
+      <button type="button" className="btn btn-sm" disabled={saving} onClick={() => setEdit(null)}>되돌리기</button>
+      <button type="button" className="btn btn-sm btn-primary" disabled={saving} onClick={() => void save()}>저장</button>
+    </div>}
+
+    <fieldset className="settings-grid" disabled={loading || saving}>
       <section className="panel pad settings-card-times">
         <h2>근무시간</h2>
         <table className="form-table">
@@ -154,7 +194,7 @@ export function SettingsPage({ app, onDirtyChange }: { app: AppState; onDirtyCha
         {ops.fixShiftStaffing ? <>
           <div className="number-grid">
             {([['weekdayOpenStaff', '평일 오픈'], ['weekdayCloseStaff', '평일 마감'], ['weekendOpenStaff', '주말·공휴일 오픈'], ['weekendCloseStaff', '주말·공휴일 마감']] as const).map(([field, label]) => <label className="field" key={field}>{label}
-              <span className="unit"><input type="number" min={1} max={100} value={ops[field]} onChange={event => setOp(field, Number(event.target.value))}/>명</span>
+              <NumberInput min={1} value={ops[field]} unit="명" onChange={value => setOp(field, value)}/>
             </label>)}
           </div>
           <p className="muted small">이 모드에서는 조별 인원을 기준으로 자동 편성합니다. 종일 근무는 오픈과 마감에 각각 한 명으로 계산합니다. 인원이 부족해 휴무를 못 맞추면 직원 관리에서 ‘종일근무 가능’을 켜 주세요.</p>
@@ -168,7 +208,7 @@ export function SettingsPage({ app, onDirtyChange }: { app: AppState; onDirtyCha
         </label>
         <div className="number-grid">
           {(ops.staffingMode === 'combined' ? combinedFields : splitFields).map(([field, label]) => <label className="field" key={field}>{label}
-            <span className="unit"><input type="number" min={0} max={100} value={ops[field]} onChange={event => setOp(field, Number(event.target.value))}/>명</span>
+            <NumberInput value={ops[field]} unit="명" onChange={value => setOp(field, value)}/>
           </label>)}
         </div>
         <p className="muted small">직무별 산정은 직원의 담당 직무를 기준으로 합니다. 계약직이라도 일반직 업무를 맡으면 일반직 업무 인원으로 산정하며, 기타 직무는 어느 쪽에도 포함하지 않습니다. 근무시간과 정규직 오픈·마감 및 종일근무 조건은 채용 구분을 따릅니다. 최소 인원은 같은 구분의 목표 인원보다 클 수 없습니다.</p>
@@ -186,26 +226,25 @@ export function SettingsPage({ app, onDirtyChange }: { app: AppState; onDirtyCha
         {ops.monthlyRestMode === 'fixed' && <p className="muted small">고정 일수는 편성 규칙에서 지정합니다.</p>}
         <hr/>
         <h3 className="settings-subhead">공휴일 · 기준 휴무</h3>
-        <div className="stepper" role="group" aria-label="월 이동">
-          <button aria-label="이전 달" onClick={() => changeMonth(-1)}>‹</button><strong>{monthLabel(month)}</strong><button aria-label="다음 달" onClick={() => changeMonth(1)}>›</button>
-        </div>
+        <MonthStepper month={month} onChange={changeMonth}/>
         <p className="big-number">{restTarget}<small>일</small><span>직원별 기준 휴무</span></p>
         {monthHolidays.length === 0 ? <p className="muted small">이번 달 공휴일이 없습니다.</p> : <ul className="list">{monthHolidays.map(item => <li key={item.date}>
           <span><b>{item.date.slice(5).replace('-', '월 ')}일</b> {item.name}</span>
-          {settings.additionalHolidays.includes(item.date) && <button className="btn btn-sm btn-danger-ghost" onClick={() => { void saveSettings({ ...settings, additionalHolidays: settings.additionalHolidays.filter(date => date !== item.date) }); setDirty(false) }}>삭제</button>}
+          {saved.additionalHolidays.includes(item.date) && <button type="button" className="btn btn-sm btn-danger-ghost" disabled={saving} onClick={() => void saveHolidays(saved.additionalHolidays.filter(date => date !== item.date), '임시 공휴일을 삭제했습니다.')}>삭제</button>}
         </li>)}</ul>}
         <span className="inline">
           <input type="date" value={holidayDate} onChange={event => setHolidayDate(event.target.value)} aria-label="추가 공휴일"/>
-          <button className="btn btn-sm" disabled={!holidayDate} onClick={() => { if (!holidayDate) return; void saveSettings({ ...settings, additionalHolidays: [...new Set([...settings.additionalHolidays, holidayDate])].sort() }); setHolidayDate(''); setDirty(false) }}>임시 공휴일 추가</button>
+          <button type="button" className="btn btn-sm" disabled={!holidayDate || saving} onClick={() => void saveHolidays([...new Set([...saved.additionalHolidays, holidayDate])].sort(), '임시 공휴일을 추가했습니다.')}>임시 공휴일 추가</button>
         </span>
+        <p className="muted small">임시 공휴일은 추가·삭제 즉시 저장됩니다.</p>
       </section>
 
       <section className="panel pad settings-card-rules">
         <h2>편성 규칙</h2>
         <div className="number-grid">
           {ruleFields.filter(([field]) => field !== 'monthlyRestDays' || ops.monthlyRestMode === 'fixed').map(([field, label, unit]) => <label className="field" key={field}>{label}
-            <span className="unit"><input type="number" min={field === 'requestDueDay' || field === 'publishDay' ? 1 : 0} max={['requestDueDay', 'publishDay', 'maxConsecutiveWorkDays', 'maxWishDaysPerEmployee', 'monthlyRestDays'].includes(field) ? 31 : 100}
-              value={ops[field]} onChange={event => setOp(field, Number(event.target.value))}/>{unit}</span>
+            <NumberInput min={field === 'requestDueDay' || field === 'publishDay' ? 1 : 0} max={['requestDueDay', 'publishDay', 'maxConsecutiveWorkDays', 'maxWishDaysPerEmployee', 'monthlyRestDays'].includes(field) ? 31 : 100}
+              value={ops[field]} unit={unit} onChange={value => setOp(field, value)}/>
           </label>)}
         </div>
         <label className="check"><input type="checkbox" checked={ops.allowFullShiftGeneration} onChange={event => setOp('allowFullShiftGeneration', event.target.checked)}/><span>자동 편성에서 주말 종일근무 생성 허용 <small className="muted">정규직만 가능하며 한 주에 최대 1회입니다. 종일은 하루에 한 명만 배정합니다.</small></span></label>
@@ -237,7 +276,7 @@ export function SettingsPage({ app, onDirtyChange }: { app: AppState; onDirtyCha
         <p className="muted small">우선순위가 같은 조건끼리 후보를 고를 때 참고하는 선호 점수입니다. 0이면 선호하지 않습니다.</p>
         <div className="number-grid">
           {priorityFields.map(([field, label]) => <label className="field" key={field}>{label}
-            <span className="unit"><input type="number" min={0} max={100} value={ops[field]} onChange={event => setOp(field, Number(event.target.value))}/>점</span>
+            <NumberInput value={ops[field]} unit="점" onChange={value => setOp(field, value)}/>
           </label>)}
         </div>
         <p className="muted small">기본값은 승인 희망휴무를 대기 신청보다 3배 선호합니다.</p>
@@ -272,13 +311,13 @@ export function SettingsPage({ app, onDirtyChange }: { app: AppState; onDirtyCha
         <p className="muted small">같은 날 함께 쉴 수 없는 직원 조합입니다.</p>
         {settings.daysOffPairs.length === 0 ? <p className="muted">등록된 제한이 없습니다.</p> : <ul className="list">{settings.daysOffPairs.map((pair, index) => <li key={index}>
           <span><b>{nameOf(pair.employeeIds[0])}</b> ↔ <b>{nameOf(pair.employeeIds[1])}</b></span>
-          <button className="btn btn-sm btn-danger-ghost" onClick={() => update(current => ({ ...current, daysOffPairs: current.daysOffPairs.filter((_, i) => i !== index) }))}>삭제</button>
+          <button type="button" className="btn btn-sm btn-danger-ghost" onClick={() => update(current => ({ ...current, daysOffPairs: current.daysOffPairs.filter((_, i) => i !== index) }))}>삭제</button>
         </li>)}</ul>}
         <PairAdder employees={activeEmployees} existing={settings.daysOffPairs} onAdd={pair => update(current => ({ ...current, daysOffPairs: [...current.daysOffPairs, { employeeIds: pair }] }))}/>
       </section>
 
-    </div>
+    </fieldset>
 
-    {user && <AdminAccountsPanel accounts={accounts} currentUserId={user.id} onChanged={() => void load()}/>}
+    {user && <AdminAccountsPanel accounts={accounts} currentUserId={user.id} onChanged={load}/>}
   </>
 }

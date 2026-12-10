@@ -1,24 +1,49 @@
 # 왕궁농협 하나로마트 근무표
 
-Vite, React, Express, Neon PostgreSQL로 만든 왕궁농협 하나로마트 직원 근무 관리 웹앱입니다. 데스크톱 앱과 Vercel 배포가 같은 Neon 데이터베이스를 사용합니다.
+Vite, React, Express, Neon PostgreSQL로 만든 왕궁농협 하나로마트 직원 근무 관리 웹앱입니다. 브라우저로만 사용합니다(Vercel 배포 또는 직접 실행한 서버).
 
 ## 시작하기
 
-Node.js 22.12 이상이 설치된 서버 PC에서 실행합니다.
+Node.js 22.12 이상이 필요합니다.
 
 ```sh
-npm run app
+npm install
+npm run build
+npm start
 ```
 
-`npm run app`은 첫 실행에 패키지를 준비하고 화면을 빌드한 뒤 Electron 데스크톱 창을 엽니다. 앱은 프로젝트 루트의 `.env.development.local`과 `.env.local`에서 `DATABASE_URL`을 읽습니다. Vercel 프로젝트에 연결된 Neon을 쓸 때는 `npx vercel env pull .env.development.local`로 Development 연결 정보를 가져오세요. 같은 항목이 두 파일에 있으면 `.env.local` 값이 우선합니다. 터미널에서 실행 중이라면 `Ctrl+C`로 종료할 수 있습니다. Windows에서 npm을 인식하지 못하면 터미널을 다시 열고 `npm.cmd run app`을 실행하세요.
+서버는 프로젝트 루트의 `.env.development.local`과 `.env.local`에서 `DATABASE_URL`을 읽습니다. Vercel 프로젝트에 연결된 Neon을 쓸 때는 `npx vercel env pull .env.development.local`로 Development 연결 정보를 가져오세요. 같은 항목이 두 파일에 있으면 `.env.local` 값이 우선합니다. 터미널에서 `Ctrl+C`로 종료합니다.
 
-앱 창에서 근무표를 사용합니다. 필요하면 같은 PC 브라우저에서 `http://localhost:3001`로 접속할 수도 있습니다. 최초 관리자 계정은 서버 PC에서 한 번 설정합니다. 아이디는 영문/숫자 기준 3자 이상, 비밀번호는 10자 이상이어야 합니다. 직원 계정은 관리자 화면의 직원 관리에서 발급합니다.
+브라우저에서 `http://localhost:3001`로 접속합니다. 최초 관리자 계정은 서버 PC에서 한 번 설정합니다. 아이디는 영문/숫자 기준 3자 이상, 비밀번호는 10자 이상이어야 합니다. 직원 계정은 관리자 화면의 직원 관리에서 발급합니다.
 
 ## 휴대폰에서 접속
 
-앱 서버는 기본값으로 `0.0.0.0:3001`에서 요청을 받습니다. 서버 PC와 휴대폰이 같은 Tailscale 계정 또는 Tailnet에 연결되어 있으면, 휴대폰 브라우저에서 `http://<서버 PC의 Tailscale IP>:3001`을 엽니다. 데스크톱 앱과 Vercel 앱은 같은 Neon 데이터를 보므로 동일 계정으로 사용할 수 있습니다. 공용 인터넷에 포트를 직접 열지 말고 Tailscale 안에서 사용하세요.
+직접 실행한 서버는 기본값으로 `0.0.0.0:3001`에서 요청을 받습니다. 서버 PC와 휴대폰이 같은 Tailscale 계정 또는 Tailnet에 연결되어 있으면, 휴대폰 브라우저에서 `http://<서버 PC의 Tailscale IP>:3001`을 엽니다. 직접 실행한 서버와 Vercel 앱은 같은 Neon 데이터를 보므로 동일 계정으로 사용할 수 있습니다. 공용 인터넷에 포트를 직접 열지 말고 Tailscale 안에서 사용하세요.
 
 서버 PC에서 개발 화면을 직접 사용할 때는 한 터미널에서 `npm run server`, 다른 터미널에서 `npm run dev`를 실행합니다. 화면 개발 서버는 Vite 기본 포트에서 열리고 `/api` 요청은 Neon에 연결된 3001번 서버로 전달됩니다.
+
+## 의견 접수와 답변 메일
+
+로그인한 사용자는 **의견 보내기**에서 버그·개선 의견을 남기고 답변받을 메일 주소를 입력합니다. 의견은 DB에 저장되고, 메일이 설정되어 있으면 개발 담당자에게 전달됩니다. 관리자는 같은 화면에서 답변을 적고 **메일로 답변 보내기**를 눌러야 작성자에게 메일이 나갑니다. 답변은 앱에서도 볼 수 있습니다.
+
+근무표의 **이상한 곳 알리기**를 누르면 칸이나 날짜를 직접 눌러 표시한 뒤 바로 보낼 수 있습니다. 표시한 위치와 그날의 근무 상황이 함께 전달되고, 처리 전까지 표에 빨간 모서리가 남습니다.
+
+### 메일 설정 (서버 환경 변수)
+
+| 변수 | 용도 |
+| --- | --- |
+| `AGENTMAIL_API_KEY`, `AGENTMAIL_INBOX_ID` | 둘 다 있으면 [AgentMail](https://docs.agentmail.to)로 발송 |
+| `GMAIL_USER`, `GMAIL_APP_PASSWORD` | AgentMail이 없을 때 Gmail로 발송 |
+| `FEEDBACK_TO_EMAIL` | 의견을 받을 주소 (AgentMail 수신함 주소 가능) |
+| `FEEDBACK_SIGNING_SECRET` | 의견 메일에 서명을 붙여, 앱이 보낸 것인지 확인 |
+
+`npm run setup:agentmail`을 실행하면 수신함 선택, 송수신 시험, Vercel Production 환경 변수 등록까지 한 번에 합니다.
+
+`npm run feedback:inbox`는 AgentMail 수신함에서 서명이 확인된 의견만 JSON으로 출력합니다. 코드를 고치거나 배포하지 않습니다. 설정값은 위 명령이 `~/.config/wangung-feedback.env`에 저장해 둔 것을 읽습니다.
+
+## 테스트
+
+`npm test`는 DB 없이 실행 가능한 테스트를 돌립니다. API 테스트까지 돌리려면 비어 있는 테스트 전용 PostgreSQL 주소를 `TEST_DATABASE_URL`로 지정합니다. 운영 DB 주소를 넣지 마세요.
 
 ## 기능
 
@@ -81,10 +106,10 @@ npm run app
 
 ## 클라우드 호스팅
 
-Vercel 프로젝트 `wangung-hanaro-shift-planner`와 싱가포르 리전의 Neon 데이터베이스를 연결했습니다. 서버와 데스크톱 앱 모두 Neon만 사용합니다. Neon 연결 환경변수는 Vercel의 Production, Preview, Development 환경에 등록되어 있습니다.
+Vercel 프로젝트 `wangung-hanaro-shift-planner`와 싱가포르 리전의 Neon 데이터베이스를 연결했습니다. 서버는 Neon만 사용합니다. Neon 연결 환경변수는 Vercel의 Production, Preview, Development 환경에 등록되어 있습니다.
 
 Vercel 함수의 임시 파일시스템은 운영 데이터 저장소로 사용하지 않습니다. 직원, 계정, 일정, 설정과 첨부 데이터는 Neon에 저장합니다. [Neon 연동 안내](https://neon.tech/docs/guides/vercel-native-integration).
 
-로컬 앱을 Neon에 연결할 때는 Vercel CLI로 프로젝트를 연결한 뒤 `npx vercel env pull .env.development.local`을 실행합니다. 앱은 풀링 연결 `DATABASE_URL`을 사용하고, DB 이전 명령은 direct 연결 `DATABASE_URL_UNPOOLED`를 사용합니다. 이 파일에는 DB 비밀값이 있으므로 Git에 추가하지 마세요. 기존 SQLite 자료를 Neon에 병합할 때 `npm run db:migrate`를 한 번 실행합니다. 겹치는 일정의 기준은 SQLite 원본이며, Neon은 병합 직전 백업을 저장합니다.
+로컬 서버를 Neon에 연결할 때는 Vercel CLI로 프로젝트를 연결한 뒤 `npx vercel env pull .env.development.local`을 실행합니다. 서버는 풀링 연결 `DATABASE_URL`을 사용하고, DB 이전 명령은 direct 연결 `DATABASE_URL_UNPOOLED`를 사용합니다. 이 파일에는 DB 비밀값이 있으므로 Git에 추가하지 마세요. 기존 SQLite 자료를 Neon에 병합할 때 `npm run db:migrate`를 한 번 실행합니다. 겹치는 일정의 기준은 SQLite 원본이며, Neon은 병합 직전 백업을 저장합니다.
 
 배포 후에는 관리자가 최초 계정을 만들고, **운영 설정 → 관리자 계정**에서 두 번째 관리자를 추가해야 합니다.

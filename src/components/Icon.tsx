@@ -1,7 +1,10 @@
 import { useState, type ReactNode } from 'react'
 
-export function Icon({ name, size = 18 }: { name: 'calendar' | 'users' | 'heart' | 'settings' | 'logout' | 'arrow' | 'plus' | 'clock' | 'check' | 'print' | 'spark' | 'menu' | 'key' | 'download' | 'message'; size?: number }) {
+export function Icon({ name, size = 18 }: { name: 'calendar' | 'users' | 'heart' | 'settings' | 'logout' | 'arrow' | 'plus' | 'clock' | 'check' | 'print' | 'spark' | 'menu' | 'key' | 'download' | 'message' | 'left' | 'right' | 'down' | 'close' | 'flag' | 'pin' | 'alert' | 'info'; size?: number }) {
   const paths: Record<typeof name, ReactNode> = {
+    left: <path d="m15 5-7 7 7 7"/>, right: <path d="m9 5 7 7-7 7"/>, down: <path d="m6 9 6 6 6-6"/>, close: <path d="M6 6l12 12M18 6 6 18"/>,
+    flag: <path d="M5 21V4h11l-1.5 4L16 12H5"/>, pin: <path d="M9 4h6l-1 6 3 3v2H7v-2l3-3-1-6ZM12 15v6"/>,
+    alert: <path d="M12 7v6M12 17h.01"/>, info: <path d="M12 11v6M12 7h.01"/>,
     calendar: <><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></>,
     users: <><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></>,
     heart: <><path d="M20.8 8.6c0 5.2-8.8 10.2-8.8 10.2S3.2 13.8 3.2 8.6a4.6 4.6 0 0 1 8.8-1.9 4.6 4.6 0 0 1 8.8 1.9Z"/></>,
