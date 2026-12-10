@@ -593,3 +593,42 @@ test('휴무 확보 계산이 시간 초과되면 휴무가 사라진 표 대신
   assert.match(result.error, /월 휴무를 지키는 근무표를 찾지 못했습니다/)
   assert.equal(result.shifts, undefined)
 })
+test('조별 고정 모드는 짧은 계산 시간에서도 종일근무 가능 인원으로 월 휴무를 맞춘다', async () => {
+  const input = winterInput([5, 6, 7, 8])
+  input.employees = input.employees.map(employee => ({
+    ...employee,
+    dutyType: employee.employmentType === '정규직' ? 'functional' : 'support',
+    produceQualified: employee.id === 2 || employee.id === 7,
+    produceBackup: employee.id === 3,
+  }))
+  input.settings = {
+    daysOffPairs: [{ employeeIds: [2, 7] }, { employeeIds: [4, 6] }],
+    operations: { ...input.settings.operations, produceOpenCount: 1 },
+  }
+  const result = await generateSchedule({ ...input, restTimeLimit: 0.5 })
+  assert.equal(result.error, undefined)
+  const count = (id, code) => result.shifts.filter(shift => shift.employeeId === id && shift.code === code).length
+  for (const employee of input.employees) assert.ok(count(employee.id, 'off') >= 11, `직원${employee.id} 휴무 ${count(employee.id, 'off')}일`)
+  assert.equal(result.shifts.filter(shift => shift.code === 'full').length, 15)
+})
+test('조별 고정 모드는 휴무 부족이 불가피할 때도 짧은 시간 안에 부족분을 고르게 나눈다', async () => {
+  const input = {
+    month: '2027-01',
+    employees: structuredClone(employees),
+    settings: {
+      daysOffPairs: [{ employeeIds: [2, 7] }, { employeeIds: [4, 6] }],
+      operations: { fixShiftStaffing: true, weekdayOpenStaff: 3, weekdayCloseStaff: 2, weekendOpenStaff: 2, weekendCloseStaff: 2 },
+    },
+    holidays: ['2027-01-01'],
+    existingShifts: [],
+    mode: 'replace',
+    lockedThroughDate: '2026-12-31',
+    restTimeLimit: 0.5,
+  }
+  const result = await generateSchedule(input)
+  assert.equal(result.error, undefined)
+  const offCounts = input.employees.map(employee => result.shifts.filter(shift => shift.employeeId === employee.id && shift.code === 'off').length)
+  for (const off of offCounts) assert.ok(off >= 10, `휴무 ${off}일`)
+  const totalShortfall = offCounts.reduce((sum, off) => sum + Math.max(0, 11 - off), 0)
+  assert.equal(totalShortfall, 4)
+})

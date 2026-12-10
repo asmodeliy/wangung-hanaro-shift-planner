@@ -718,23 +718,49 @@ export async function generateSchedule(input) {
   // violations are possible.
   // With fixed headcounts, secure monthly rest before optimizing softer rules.
   // Minimize the worst shortfall first, then the total shortfall.
+  // Remove unconstrained slack variables and the rows they relax during pre-solves.
+  const pruneFreeSlacks = (model) => {
+    const blocked = new Set([...(model.binaries ?? []), ...(model.generals ?? []), ...(model.objective?.vars ?? []).map(v => v.name)])
+    const unboundedLo = new Set()
+    for (const bound of model.bounds ?? []) {
+      if (bound.type === glpk.GLP_LO && bound.lb === 0) unboundedLo.add(bound.name)
+      else blocked.add(bound.name)
+    }
+    for (const row of model.subjectTo) {
+      const type = row.bnds.type
+      for (const { name, coef } of row.vars) {
+        if (!unboundedLo.has(name)) continue
+        const relaxes = (type === glpk.GLP_LO && coef > 0) || (type === glpk.GLP_UP && coef < 0)
+        if (!relaxes) blocked.add(name)
+      }
+    }
+    const freeSlacks = new Set([...unboundedLo].filter(name => !blocked.has(name)))
+    return {
+      ...model,
+      bounds: (model.bounds ?? []).filter(b => !freeSlacks.has(b.name)),
+      subjectTo: model.subjectTo.filter(row => !row.vars.some(v => freeSlacks.has(v.name))),
+    }
+  }
   let restPreservingSolution
   if (rules.fixShiftStaffing) {
     const shortfalls = employees.map(employee => `monthly_rest_under_${employee.id}`)
     const allRestConstraints = shortfalls.map((name, i) => ({ name: `rest_met_${i}`, vars: [{ name, coef: 1 }], bnds: { type: glpk.GLP_FX, lb: 0, ub: 0 } }))
     const personalFulls = employees.filter(canWorkFullShift).map(employee => dates.filter(date => !fixed.has(`${employee.id}:${date}`)).map(date => variable(employee.id, date, 'full'))).filter(vars => vars.length)
     const fullBounds = personalFulls.length ? [{ name: 'personal_full_max', type: glpk.GLP_LO, lb: 0, ub: 0 }] : []
+    const fullGenerals = personalFulls.length ? ['personal_full_max'] : []
     const fullConstraints = personalFulls.map((vars, i) => ({ name: `personal_full_${i}`, vars: [{ name: 'personal_full_max', coef: 1 }, ...vars.map(v => ({ name: v.name, coef: -1 }))], bnds: { type: glpk.GLP_LO, lb: 0, ub: 0 } }))
     const fullObjective = personalFulls.length ? [...personalFulls.flat().map(v => ({ name: v.name, coef: 1 })), { name: 'personal_full_max', coef: 2 }] : []
-    const allRestSolution = glpk.solve({
+    const allRestSolution = glpk.solve(pruneFreeSlacks({
       ...lp,
+      generals: [...(lp.generals ?? []), ...fullGenerals],
       bounds: [...lp.bounds, ...fullBounds],
       objective: { direction: glpk.GLP_MIN, name: 'monthly_rest_feasible', vars: fullObjective },
       subjectTo: [...lp.subjectTo, ...allRestConstraints, ...fullConstraints],
-    }, { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: input.restTimeLimit ?? 5, mipgap: 0.01 })
+    }), { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: input.restTimeLimit ?? 5, mipgap: 0.01 })
     const solved = solution => [glpk.GLP_OPT, glpk.GLP_FEAS].includes(solution.result.status)
-    const leastShortfall = seconds => glpk.solve({
+    const leastShortfall = seconds => glpk.solve(pruneFreeSlacks({
       ...lp,
+      generals: [...(lp.generals ?? []), ...fullGenerals, 'rest_short_max', ...shortfalls],
       bounds: [...lp.bounds, ...fullBounds, { name: 'rest_short_max', type: glpk.GLP_LO, lb: 0, ub: 0 }],
       subjectTo: [...lp.subjectTo, ...shortfalls.map((name, i) => ({ name: `rest_short_${i}`, vars: [{ name: 'rest_short_max', coef: 1 }, { name, coef: -1 }], bnds: { type: glpk.GLP_LO, lb: 0, ub: 0 } })), ...fullConstraints],
       objective: { direction: glpk.GLP_MIN, name: 'monthly_rest_first', vars: [
@@ -742,14 +768,18 @@ export async function generateSchedule(input) {
         ...shortfalls.map(name => ({ name, coef: 1_000 })),
         ...fullObjective,
       ] },
-    }, { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: seconds, mipgap: 0.001 })
+    }), { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: seconds, mipgap: 0.001 })
     let restSolution = solved(allRestSolution) ? allRestSolution : leastShortfall(input.restTimeLimit ?? 5)
-    if (!solved(restSolution)) restSolution = leastShortfall(input.restTimeLimit ?? 8)
+    if (!solved(restSolution) && restSolution.result.status !== glpk.GLP_NOFEAS) restSolution = leastShortfall(input.restTimeLimit ?? 8)
     // Without this bound, later passes may trade away all of a regular's rest.
     if (!solved(restSolution) && restSolution.result.status !== glpk.GLP_NOFEAS) return { error: '계산 시간 안에 월 휴무를 지키는 근무표를 찾지 못했습니다. 다시 탐색해 주세요. 기존 근무표는 유지했습니다.' }
     if (solved(restSolution)) {
       restPreservingSolution = restSolution
-      for (const name of shortfalls) up([{ name, coef: 1 }], Math.round(restSolution.result.vars[name] ?? 0))
+      const employeeShortfalls = shortfalls.map(name => Math.round(restSolution.result.vars[name] ?? 0))
+      const totalShortfall = employeeShortfalls.reduce((sum, count) => sum + count, 0)
+      const maxShortfall = Math.max(0, ...employeeShortfalls)
+      if (totalShortfall > 0) up(shortfalls.map(name => ({ name, coef: 1 })), totalShortfall)
+      for (const name of shortfalls) up([{ name, coef: 1 }], maxShortfall)
       if (personalFulls.length) {
         const used = vars => vars.filter(v => restSolution.result.vars[v.name] > 0.5).length
         up(personalFulls.flat(), used(personalFulls.flat()))
@@ -760,7 +790,7 @@ export async function generateSchedule(input) {
   }
   const strictNames = new Set([...ruleViolationSlacks,...regularStaffingSlacks, ...dailyStaffingSlacks, ...fallbackStaffingSlacks, ...splitFallbackStaffingSlacks, ...splitTargetStaffingSlacks].map(item => item.name))
   const strictConstraints = [...strictNames].map((name, i) => ({ name: `strict_${i}`, vars: [{ name, coef: 1 }], bnds: { type: glpk.GLP_FX, lb: 0, ub: 0 } }))
-  const strictSolution = glpk.solve({ ...lp, objective: { direction: glpk.GLP_MIN, name: 'all_rules_feasible', vars: [] }, subjectTo: [...lp.subjectTo, ...strictConstraints] }, { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: quickAlternativeSearch ? 10 : 15, mipgap: 0.05 })
+  const strictSolution = glpk.solve(pruneFreeSlacks({ ...lp, objective: { direction: glpk.GLP_MIN, name: 'all_rules_feasible', vars: [] }, subjectTo: [...lp.subjectTo, ...strictConstraints] }), { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: quickAlternativeSearch ? 10 : 15, mipgap: 0.05 })
   const strictFeasible = [glpk.GLP_OPT, glpk.GLP_FEAS].includes(strictSolution.result.status)
   if (!strictFeasible && strictSolution.result.status !== glpk.GLP_NOFEAS && !restPreservingSolution) {
     return { error: '계산 시간 안에 모든 규칙을 충족하는 근무표를 찾지 못했습니다. 다시 탐색해 주세요. 기존 근무표는 유지했습니다.' }
