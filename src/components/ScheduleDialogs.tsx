@@ -16,6 +16,11 @@ export function OptionsDialog({ app }: { app: AppState }) {
   const dayCount = new Date(Number(result.month.slice(0, 4)), Number(result.month.slice(5, 7)), 0).getDate()
   const dates = Array.from({ length: dayCount }, (_, index) => `${result.month}-${String(index + 1).padStart(2, '0')}`)
   const close = () => setScheduleOptions(null)
+  const weekday = (date: string) => weekdays[new Date(`${date}T12:00:00`).getDay()]
+  const cell = (employeeId: number, date: string) => {
+    const code = preview.get(`${employeeId}:${date}`)
+    return <td key={`${employeeId}:${date}`} className={code ? `mini-${code}` : ''}>{code ? shiftShort[code] : '·'}</td>
+  }
   return <Modal size="lg" title="자동 편성 대안 비교" onClose={close} busy={applying}
     description={`${result.month} · 기준 휴무 ${result.targetRestDays}일 · 적용 전까지 근무표는 바뀌지 않습니다.`}
     footer={<>
@@ -38,11 +43,21 @@ export function OptionsDialog({ app }: { app: AppState }) {
       <div className="option-preview">
         {selected ? <>
           <p className="muted small">오 오픈 · 마 마감 · 종 종일 · 휴 휴무</p>
-          <div className="grid-scroll"><table className="grid grid-mini">
-            <thead><tr><th className="grid-staff">직원</th>{dates.map((date, index) => <th key={date}><span>{weekdays[new Date(`${date}T12:00:00`).getDay()]}</span><b>{index + 1}</b></th>)}</tr></thead>
+          {/* 가로 스크롤 없이 한눈에: 넓은 화면은 날짜가 열, 좁은 화면은 날짜가 행 */}
+          <div className="mini-wrap only-wide"><table className="grid grid-mini">
+            <colgroup><col className="mini-name"/>{dates.map(date => <col key={date}/>)}</colgroup>
+            <thead><tr><th className="grid-staff">직원</th>{dates.map((date, index) => <th key={date}><span>{weekday(date)}</span><b>{index + 1}</b></th>)}</tr></thead>
             <tbody>{activeEmployees.map(employee => <tr key={employee.id}>
               <th className="grid-staff" scope="row">{employee.name}</th>
-              {dates.map(date => { const code = preview.get(`${employee.id}:${date}`); return <td key={date} className={code ? `mini-${code}` : ''}>{code ? shiftShort[code] : '·'}</td> })}
+              {dates.map(date => cell(employee.id, date))}
+            </tr>)}</tbody>
+          </table></div>
+          <div className="mini-wrap only-narrow"><table className="grid grid-mini">
+            <colgroup><col className="mini-date"/>{activeEmployees.map(employee => <col key={employee.id}/>)}</colgroup>
+            <thead><tr><th className="grid-staff">날짜</th>{activeEmployees.map(employee => <th key={employee.id}>{employee.name}</th>)}</tr></thead>
+            <tbody>{dates.map((date, index) => <tr key={date}>
+              <th className="grid-staff" scope="row">{index + 1} {weekday(date)}</th>
+              {activeEmployees.map(employee => cell(employee.id, date))}
             </tr>)}</tbody>
           </table></div>
           {[...selected.issues, ...selected.warnings].length > 0 && <details className="option-problems" open>

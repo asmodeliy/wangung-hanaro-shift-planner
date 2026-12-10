@@ -140,7 +140,7 @@ dialog.modal[open] { display: flex; flex-direction: column; }
 dialog.modal::backdrop { background: oklch(20% 0.02 170 / 0.4); }
 .modal-sm { max-width: 420px; }
 .modal-md { max-width: 560px; }
-.modal-lg { max-width: 1120px; }
+.modal-lg { max-width: 1440px; }
 .modal-box { display: flex; flex-direction: column; min-height: 0; margin: 0; }
 .modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 14px 12px 20px; }
 .modal-head h2 { font-size: 16px; }

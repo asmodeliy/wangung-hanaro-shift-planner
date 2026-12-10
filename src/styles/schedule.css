@@ -184,25 +184,31 @@
 .notices ul { max-height: 300px; overflow: auto; }
 .notices li { display: flex; justify-content: space-between; gap: 12px; padding: 7px 14px; border-top: 1px solid var(--rule); font-size: 13px; }
 
-/* 대안 비교 */
-.options { display: grid; grid-template-columns: 208px minmax(0, 1fr); gap: 16px; align-items: start; }
-.option-list { display: grid; gap: 4px; }
-.option-list button { display: grid; width: 100%; padding: 8px 10px; border: 1px solid var(--rule); border-radius: var(--r-2); background: var(--paper); text-align: left; }
+/* 대안 비교: 목록은 위, 표는 폭 전체. 가로 스크롤이 생기지 않아야 한다. */
+.options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.option-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+.option-list button { display: grid; align-content: start; width: 100%; height: 100%; padding: 6px 10px; border: 1px solid var(--rule); border-radius: var(--r-2); background: var(--paper); text-align: left; }
 .option-list button.is-selected { border-color: var(--accent); background: var(--accent-wash); }
 .option-list b span { margin-left: 6px; color: var(--accent-strong); font-size: 11px; }
-.option-list small { color: var(--ink-2); }
+.option-list small { color: var(--ink-2); line-height: 1.4; }
 .option-list small.is-bad { color: var(--danger); font-weight: 600; }
-.option-preview { display: grid; gap: 10px; min-width: 0; }
-.option-preview .grid-scroll { max-height: 46vh; }
-.grid-mini th, .grid-mini td { min-width: 23px; height: 26px; padding: 2px 1px; font-size: 11.5px; text-align: center; }
-.grid-mini thead th { padding: 4px 2px; white-space: nowrap; }
+.option-preview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0; }
+.mini-wrap { min-width: 0; border: 1px solid var(--rule-strong); border-radius: var(--r-2); overflow: clip; }
+.grid-mini { table-layout: fixed; }
+.grid-mini col.mini-name { width: 64px; }
+.grid-mini col.mini-date { width: 52px; }
+.grid-mini th, .grid-mini td { height: 26px; padding: 0; overflow: hidden; font-size: 11.5px; text-align: center; white-space: nowrap; }
+.grid-mini tr > :last-child { border-right: 0; }
+.grid-mini thead th { position: static; padding: 4px 0; }
 .grid-mini thead th span, .grid-mini thead th b { display: block; line-height: 1.3; }
 .grid-mini thead th span { color: var(--ink-3); font-size: 11px; font-weight: 500; }
-.grid-mini .grid-staff { min-width: 60px; white-space: nowrap; }
+.grid-mini .grid-staff { position: static; padding: 0 6px; text-align: left; text-overflow: ellipsis; }
 .grid-mini td.mini-open { background: var(--open-bg); color: var(--open-ink); font-weight: 650; }
 .grid-mini td.mini-close { background: var(--close-bg); color: var(--close-ink); font-weight: 650; }
 .grid-mini td.mini-full { background: var(--full-bg); color: var(--full-ink); font-weight: 650; }
 .grid-mini td.mini-off { color: var(--ink-3); }
+.only-narrow .grid-mini th { font-size: 11px; }
+.only-narrow .grid-mini .grid-staff { padding: 0 4px; }
 .option-problems summary { cursor: pointer; font-weight: 550; }
 .option-problems ul { max-height: 140px; margin-top: 6px; overflow: auto; }
 .reference-image { max-width: 100%; border-radius: var(--r-2); }
@@ -218,7 +224,6 @@
   .only-narrow { display: block; }
   .stepper.only-narrow { display: inline-flex; }
   .schedule-title h1 { font-size: 19px; min-width: 116px; }
-  .options { grid-template-columns: minmax(0, 1fr); }
   .mark-spacer { height: 240px; }
   .mark-dock { bottom: 0; width: 100%; border-radius: var(--r-3) var(--r-3) 0 0; }
   .mark-fields { grid-template-columns: minmax(0, 1fr); }
