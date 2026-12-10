@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { defaultRules, fallbackMinimumWorkersForDate, generateSchedule, isRequiredOff, minimumWorkersForDate, monthDates, normalizeRules, restTarget, validDate, validateSchedule, weekDates } from './planner.js'
 
 const employees = Array.from({ length: 7 }, (_, i) => ({ id: i + 1, name: `직원${i + 1}`, employmentType: i < 3 ? '정규직' : '계약직', workRules: structuredClone(defaultRules) }))
+// 정규직 동시휴무 제한보다 먼저 만든 고정 자료를 쓰는 테스트는 이 설정으로 해당 제한만 끈다.
+const allowRegularOverlap = input => ({ ...input, settings: { ...input.settings, operations: { ...input.settings.operations, preventSimultaneousRegularRest: false } } })
 const base = () => ({ month: '2026-02', employees: structuredClone(employees), settings: { daysOffPairs: [{ employeeIds: [2, 7] }], operations: { weekdayTarget: 3, weekendTarget: 3, weekdayMinimum: 3, weekendMinimum: 3 } }, holidays: [] })
 test('정규직 동시휴무 제한은 채용 구분을 따르고 고정된 지난 휴무는 경고로 표시한다', async () => {
   const input = base()
@@ -226,10 +228,10 @@ test('rebalance keeps locked cells and prioritizes regular coverage on requested
   }
 })
 test('regular-gap preference does not introduce avoidable coverage gaps', async () => {
-  const input = {
+  const input = allowRegularOverlap({
     ...base(), month: '2026-10', holidays: ['2026-10-05', '2026-10-09', '2026-10-12', '2026-10-26'],
     preferEmployeeOffOnRegularGap: { employeeId: 2, excludedDates: ['2026-10-17'] },
-  }
+  })
   const result = await generateSchedule(input)
   assert.equal(result.error, undefined)
   const validation = validateSchedule({ ...input, shifts: result.shifts })
@@ -280,7 +282,7 @@ test('계약직이 일반직 업무를 맡으면 직무별 최소 인원에서 �
   const staff = employees.map(employee => ({ ...employee, dutyType: employee.id <= 3 || employee.id === 7 ? 'functional' : 'support' }))
   const operations = { ...base().settings.operations, staffingMode: 'employmentType', weekdayRegularTarget: 2, weekdayRegularMinimum: 2, weekdayContractTarget: 2, weekdayContractMinimum: 2, weekendRegularTarget: 1, weekendRegularMinimum: 1, weekendContractTarget: 1, weekendContractMinimum: 1 }
   const assigned = staff.map(employee => ({ employeeId: employee.id, date, code: [1, 4].includes(employee.id) ? 'open' : [5, 7].includes(employee.id) ? 'close' : 'off', locked: true }))
-  const input = { ...base(), employees: staff, settings: { ...base().settings, operations }, existingShifts: assigned, mode: 'rebalance', lockedThroughDate: '2026-01-31' }
+  const input = allowRegularOverlap({ ...base(), employees: staff, settings: { ...base().settings, operations }, existingShifts: assigned, mode: 'rebalance', lockedThroughDate: '2026-01-31' })
   const validation = validateSchedule({ ...input, shifts: assigned })
   assert.equal(validation.issues.some(issue => issue.date === date && issue.text.includes('업무 최소 인원 미충족')), false)
   const withoutFunctionalContract = assigned.map(shift => shift.employeeId === 7 ? { ...shift, code: 'off' } : shift)
@@ -294,7 +296,7 @@ test('계약직이 일반직 업무를 맡으면 직무별 최소 인원에서 �
 test('October staffing never drops below the relaxed threshold when three people can cover a fixed Sunday', async () => {
   const fixedDay = '2026-10-17'
   const existingShifts = employees.map(employee => ({ employeeId: employee.id, date: fixedDay, code: employee.id === 1 || employee.id === 3 || employee.id === 4 || employee.id === 5 ? 'off' : employee.id === 6 ? 'open' : 'close', locked: true }))
-  const input = { ...base(), month: '2026-10', mode: 'rebalance', lockedThroughDate: '2026-10-08', existingShifts }
+  const input = allowRegularOverlap({ ...base(), month: '2026-10', mode: 'rebalance', lockedThroughDate: '2026-10-08', existingShifts })
   const result = await generateSchedule(input)
   assert.equal(result.error, undefined)
   assert.equal(result.shifts.filter(shift => shift.date === fixedDay && ['open', 'close', 'full'].includes(shift.code)).length, 3)
@@ -459,9 +461,9 @@ test('manager produce-open exception is honored by schedule validation', () => {
     settings: { operations: { produceOpenCount: 1 }, produceOpenExceptions: [] },
     shifts: monthDates('2026-10').flatMap(date => employees.map(employee => ({ employeeId: employee.id, date, code: employee.id === 1 ? 'off' : 'open' }))),
   }
-  assert.ok(validateSchedule(input).issues.some(issue => issue.date === '2026-10-01' && issue.text.includes('농산 담당 오픈조 부족')))
+  assert.ok(validateSchedule(input).issues.some(issue => issue.date === '2026-10-01' && issue.text.includes('농산 오픈조 부족')))
   input.settings.produceOpenExceptions = ['2026-10-01']
-  assert.ok(!validateSchedule(input).issues.some(issue => issue.date === '2026-10-01' && issue.text.includes('농산 담당 오픈조 부족')))
+  assert.ok(!validateSchedule(input).issues.some(issue => issue.date === '2026-10-01' && issue.text.includes('농산 오픈조 부족')))
 })
 test('agricultural employee and backup may both open', () => {
   const input = { ...base(), employees: structuredClone(employees).map(employee => ({ ...employee, produceQualified: employee.id === 4, produceBackup: employee.id === 5 })) }
@@ -555,4 +557,39 @@ test('rotation validation includes a saved close shift on the first day of the n
   const shifts = [{ employeeId: 1, date: '2026-02-28', code: 'close' }]
   const adjacentShifts = [{ employeeId: 1, date: '2026-03-01', code: 'close' }]
   assert.ok(validateSchedule({ ...input, shifts, adjacentShifts }).issues.some(i => i.employeeId === 1 && i.date === '2026-03-01' && i.text.includes('마감 연속')))
+})
+
+const winterInput = (fullShiftIds, regulars = 2, size = 8) => {
+  const team = Array.from({ length: size }, (_, i) => ({ id: i + 1, name: `직원${i + 1}`, employmentType: i < regulars ? '정규직' : '계약직', workRules: { ...structuredClone(defaultRules), ...(fullShiftIds.includes(i + 1) ? { fullShift: true } : {}) } }))
+  const operations = { fixShiftStaffing: true, weekdayOpenStaff: 3, weekdayCloseStaff: 3, weekendOpenStaff: 2, weekendCloseStaff: 3 }
+  return { month: '2027-01', employees: team, settings: { daysOffPairs: [], operations }, holidays: ['2027-01-01'], existingShifts: [], mode: 'replace', lockedThroughDate: '2026-12-31' }
+}
+test('종일근무 가능 직원에게만 필요한 만큼 종일을 배정해 월 휴무를 맞춘다', async () => {
+  const input = winterInput([5, 6, 7, 8])
+  const result = await generateSchedule(input)
+  assert.equal(result.error, undefined)
+  assert.equal(result.targetRestDays, 11)
+  const count = (id, code) => result.shifts.filter(shift => shift.employeeId === id && shift.code === code).length
+  for (const employee of input.employees) assert.ok(count(employee.id, 'off') >= 11, `직원${employee.id} 휴무 ${count(employee.id, 'off')}일`)
+  for (const employee of input.employees.slice(0, 4)) assert.equal(count(employee.id, 'full'), 0)
+  // 필요한 175칸을 8명 × 20일로 채우려면 종일 15회면 충분하다.
+  assert.equal(result.shifts.filter(shift => shift.code === 'full').length, 15)
+  assert.ok(!validateSchedule({ ...input, shifts: result.shifts }).issues.some(issue => /종일|고정 인원|기준휴무/.test(issue.text)))
+})
+test('종일근무 가능 설정은 오픈·마감이 모두 가능한 직원에게만 저장한다', () => {
+  assert.equal(normalizeRules({ allowedShifts: ['open', 'close'], offRules: [], fullShift: true }).fullShift, true)
+  assert.equal(normalizeRules({ allowedShifts: ['open'], offRules: [], fullShift: true }).fullShift, undefined)
+  assert.equal(normalizeRules({ allowedShifts: ['open', 'close'], offRules: [] }).fullShift, undefined)
+})
+test('농산 오픈 최소 인원은 대직자 오픈도 인정하고 둘 다 없을 때만 알린다', () => {
+  const team = structuredClone(employees).map(employee => ({ ...employee, produceQualified: employee.id === 4, produceBackup: employee.id === 5 }))
+  const input = { month: '2026-12', employees: team, settings: { operations: { produceOpenCount: 1 } }, holidays: [] }
+  const shifts = team.flatMap(employee => monthDates('2026-12').map(date => ({ employeeId: employee.id, date, code: employee.id === 5 && date !== '2026-12-02' ? 'open' : 'off' })))
+  const warnings = validateSchedule({ ...input, shifts }).issues.filter(issue => issue.text.includes('농산 오픈조 부족'))
+  assert.deepEqual(warnings.map(issue => issue.date), ['2026-12-02'])
+})
+test('휴무 확보 계산이 시간 초과되면 휴무가 사라진 표 대신 오류를 돌려준다', async () => {
+  const result = await generateSchedule({ ...winterInput([5, 6, 7, 8]), restTimeLimit: 0.001 })
+  assert.match(result.error, /월 휴무를 지키는 근무표를 찾지 못했습니다/)
+  assert.equal(result.shifts, undefined)
 })

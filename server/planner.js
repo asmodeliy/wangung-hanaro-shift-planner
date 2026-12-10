@@ -70,7 +70,13 @@ export function normalizeRules(value = defaultRules) {
     for (const occurrence of rule.occurrences) occurrences.add(occurrence)
     occurrencesByWeekday.set(rule.weekday, occurrences)
   }
-  return { allowedShifts: [...new Set(allowedShifts)], offRules: [...occurrencesByWeekday].sort(([a], [b]) => a - b).map(([weekday, occurrences]) => ({ weekday, occurrences: [...occurrences].sort((a, b) => a - b) })) }
+  const canWorkFull = value.fullShift === true && ['open', 'close'].every(code => allowedShifts.includes(code))
+  return { ...(canWorkFull ? { fullShift: true } : {}), allowedShifts: [...new Set(allowedShifts)], offRules: [...occurrencesByWeekday].sort(([a], [b]) => a - b).map(([weekday, occurrences]) => ({ weekday, occurrences: [...occurrences].sort((a, b) => a - b) })) }
+}
+// Employees cleared for full shifts are exempt from the weekend-regular limits.
+export function canWorkFullShift(employee) {
+  const rules = employee?.workRules
+  return rules?.fullShift === true && ['open', 'close'].every(code => rules.allowedShifts.includes(code))
 }
 export function validDate(date) {
   return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(`${date}T00:00:00Z`)) && new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) === date
@@ -177,13 +183,13 @@ export function validateSchedule({ month, employees, settings, holidays, shifts,
     }
     for (const code of ['open', 'close']) if (rules.requireRegularEachShift && !regularEmployees.some(e => covers(entries.get(`${e.id}:${date}`), code))) issues.push({ date, text: `${date} ${code === 'open' ? '오픈' : '마감'} 정규직 없음` })
     if (rules.weekendRegularFullShift && rules.allowFullShiftGeneration && [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay())) {
-      const regularFullCount = employees.filter(employee => employee.employmentType === '정규직' && entries.get(`${employee.id}:${date}`) === 'full').length
+      const regularFullCount = employees.filter(employee => employee.employmentType === '정규직' && !canWorkFullShift(employee) && entries.get(`${employee.id}:${date}`) === 'full').length
       if (regularFullCount > 1) issues.push({ date, text: `${date} 주말 정규직 종일근무 ${regularFullCount}명 (최대 1명)` })
     }
     for (const shift of shifts.filter(item => item.date === date && item.code === 'full')) {
       const employee = employees.find(item => item.id === shift.employeeId)
       const isWeekend = [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay())
-      if (!rules.weekendRegularFullShift || !isWeekend || employee?.employmentType !== '정규직') {
+      if (!canWorkFullShift(employee) && (!rules.weekendRegularFullShift || !isWeekend || employee?.employmentType !== '정규직')) {
         issues.push({ employeeId: shift.employeeId, date, text: `${employee?.name ?? `직원 ${shift.employeeId}`}: ${date} 종일근무는 주말 정규직만 가능합니다.` })
       }
     }
@@ -191,7 +197,7 @@ export function validateSchedule({ month, employees, settings, holidays, shifts,
     if (rules.weekendRegularFullShift && rules.allowFullShiftGeneration && (weekday === 6 || (weekday === 0 && !dates.includes(shiftDay(date, -1))))) {
       const saturdayKey = weekday === 6 ? date : shiftDay(date, -1)
       const sundayKey = weekday === 6 ? shiftDay(date, 1) : date
-      for (const employee of employees.filter(employee => employee.employmentType === '정규직')) {
+      for (const employee of employees.filter(employee => employee.employmentType === '정규직' && !canWorkFullShift(employee))) {
         if (entries.get(`${employee.id}:${saturdayKey}`) === 'full' && entries.get(`${employee.id}:${sundayKey}`) === 'full') {
           issues.push({ date: saturdayKey, text: `${saturdayKey}~${sundayKey} ${employee.name} 주말 연속 종일근무` })
         }
@@ -207,9 +213,9 @@ export function validateSchedule({ month, employees, settings, holidays, shifts,
     if (rules.requireProduceOpener && (produceEmployees.length || produceBackups.length) && !(settings.produceOpenExceptions ?? []).includes(date) && produceOpen + backupOpen === 0) issues.push({ date, text: `${date} 농산 담당자 또는 대직자 오픈 근무 없음` })
     if (rules.functionalMinOnDuty > 0 && functionalEmployees.length >= rules.functionalMinOnDuty && !functionalFull && functionalOn < rules.functionalMinOnDuty) issues.push({ date, text: `${date} 일반직 출근 부족 (${functionalOn}명 / 필요 ${rules.functionalMinOnDuty}명, 재직 일반직 ${functionalEmployees.length}명)` })
     if (supportEmployees.length > 0 && supportOff > rules.supportMaxOff) issues.push({ date, text: `${date} 계약직 휴무 초과 (${supportOff}명 / 최대 ${rules.supportMaxOff}명)` })
-    if (rules.produceOpenCount > 0 && !(settings.produceOpenExceptions ?? []).includes(date) && produceEmployees.length >= rules.produceOpenCount && produceOpen < rules.produceOpenCount) issues.push({ date, text: `${date} 농산 담당 오픈조 부족 (${produceOpen}명 / 필요 ${rules.produceOpenCount}명, 재직 담당 ${produceEmployees.length}명)` })
+    if (rules.produceOpenCount > 0 && !(settings.produceOpenExceptions ?? []).includes(date) && agriculturalEmployees.length >= rules.produceOpenCount && produceOpen + backupOpen < rules.produceOpenCount) issues.push({ date, text: `${date} 농산 오픈조 부족 (담당·대직 ${produceOpen + backupOpen}명 / 필요 ${rules.produceOpenCount}명)` })
   }
-  if (rules.weekendRegularFullShift && rules.allowFullShiftGeneration) for (const employee of employees.filter(item => item.employmentType === '정규직')) {
+  if (rules.weekendRegularFullShift && rules.allowFullShiftGeneration) for (const employee of employees.filter(item => item.employmentType === '정규직' && !canWorkFullShift(item))) {
     const fullByWeek = new Map()
     for (const shift of [...adjacentShifts, ...shifts].filter(item => item.employeeId === employee.id && item.code === 'full')) {
       const weekStart = weekDates(shift.date)[0]
@@ -363,7 +369,9 @@ export async function generateSchedule(input) {
       else {
         const operations = operationRules(settings)
         const weekendFullAllowed = !rules.fixShiftStaffing && operations.weekendRegularFullShift && operations.allowFullShiftGeneration && employee.employmentType === '정규직' && [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay())
-        if (!weekendFullAllowed || !['open', 'close'].every(code => employeeRules.allowedShifts.includes(code))) eq([variable(employee.id, date, 'full')], 0)
+        // A cleared employee's full shift only saves a work day when both shift headcounts are fixed.
+        const personalFullAllowed = rules.fixShiftStaffing && canWorkFullShift(employee)
+        if (!personalFullAllowed && (!weekendFullAllowed || !['open', 'close'].every(code => employeeRules.allowedShifts.includes(code)))) eq([variable(employee.id, date, 'full')], 0)
       }
       // Seeded tie-break keeps each alternative reproducible while exploring another valid arrangement.
       for (const code of codes) {
@@ -581,7 +589,7 @@ export async function generateSchedule(input) {
       lo(regularEmployees.flatMap(e => ['open', 'close', 'full'].map(code => variable(e.id, date, code))), 1)
     }
     if (rules.weekendRegularFullShift && rules.allowFullShiftGeneration && [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay())) {
-      const regularFullShifts = employees.filter(employee => employee.employmentType === '정규직').map(employee => variable(employee.id, date, 'full'))
+      const regularFullShifts = employees.filter(employee => employee.employmentType === '정규직' && !canWorkFullShift(employee)).map(employee => variable(employee.id, date, 'full'))
       up(regularFullShifts, 1)
     }
     const weekday = new Date(`${date}T00:00:00Z`).getUTCDay()
@@ -590,16 +598,16 @@ export async function generateSchedule(input) {
       // limit is also the one-full-shift-per-employee-per-week limit.
       const sundayKey = shiftDay(date, 1)
       if (dates.includes(sundayKey)) {
-        for (const employee of employees.filter(employee => employee.employmentType === '정규직')) {
+        for (const employee of employees.filter(employee => employee.employmentType === '정규직' && !canWorkFullShift(employee))) {
           up([variable(employee.id, date, 'full'), variable(employee.id, sundayKey, 'full')], 1)
         }
       } else {
         const nextWeekendFulls = adjacentShifts.filter(shift => shift.date === sundayKey && shift.code === 'full').map(shift => shift.employeeId)
-        for (const employeeId of nextWeekendFulls) if (employees.some(employee => employee.id === employeeId && employee.employmentType === '정규직')) eq([variable(employeeId, date, 'full')], 0)
+        for (const employeeId of nextWeekendFulls) if (employees.some(employee => employee.id === employeeId && employee.employmentType === '정규직' && !canWorkFullShift(employee))) eq([variable(employeeId, date, 'full')], 0)
       }
     } else if (rules.weekendRegularFullShift && rules.allowFullShiftGeneration && weekday === 0 && !dates.includes(shiftDay(date, -1))) {
       const previousWeekendFulls = adjacentShifts.filter(shift => shift.date === shiftDay(date, -1) && shift.code === 'full').map(shift => shift.employeeId)
-      for (const employeeId of previousWeekendFulls) if (employees.some(employee => employee.id === employeeId && employee.employmentType === '정규직')) eq([variable(employeeId, date, 'full')], 0)
+      for (const employeeId of previousWeekendFulls) if (employees.some(employee => employee.id === employeeId && employee.employmentType === '정규직' && !canWorkFullShift(employee))) eq([variable(employeeId, date, 'full')], 0)
     }
     if (rules.requireProduceOpener && (produceEmployees.length || produceBackups.length) && !(settings.produceOpenExceptions ?? []).includes(date)) {
       const missing = `missing_produce_open_${dayKey}`
@@ -621,11 +629,19 @@ export async function generateSchedule(input) {
       up([...supportEmployees.map(employee => variable(employee.id, date, 'off')), { name: excess, coef: -1 }], rules.supportMaxOff)
       ruleViolationSlacks.push({ name: excess, coef: 1, priorityKey: 'supportRestLimit' })
     }
-    if (rules.produceOpenCount > 0 && produceEmployees.length >= rules.produceOpenCount && !(settings.produceOpenExceptions ?? []).includes(date)) {
+    if (rules.produceOpenCount > 0 && agriculturalEmployees.length >= rules.produceOpenCount && !(settings.produceOpenExceptions ?? []).includes(date)) {
       const shortage = `produce_open_short_${dayKey}`
       lp.bounds.push({ name: shortage, type: glpk.GLP_LO, lb: 0, ub: 0 })
-      lo([...produceEmployees.flatMap(employee => [variable(employee.id, date, 'open'), variable(employee.id, date, 'full')]), { name: shortage, coef: 1 }], rules.produceOpenCount)
+      const openers = list => list.flatMap(employee => [variable(employee.id, date, 'open'), variable(employee.id, date, 'full')])
+      lo([...openers(agriculturalEmployees), { name: shortage, coef: 1 }], rules.produceOpenCount)
       ruleViolationSlacks.push({ name: shortage, coef: 1, priorityKey: 'produceOpening' })
+      // Backups only stand in: prefer the primary staff whenever they can open.
+      if (produceEmployees.length && produceBackups.length) {
+        const standIn = `produce_backup_used_${dayKey}`
+        lp.bounds.push({ name: standIn, type: glpk.GLP_LO, lb: 0, ub: 0 })
+        lo([...openers(produceEmployees), { name: standIn, coef: 1 }], Math.min(rules.produceOpenCount, produceEmployees.length))
+        lp.objective.vars.push({ name: standIn, coef: 1_000 })
+      }
     }
     const allAgriculturalStaffPinnedOff = agriculturalEmployees.length > 1 && agriculturalEmployees.every(employee => fixed.get(`${employee.id}:${date}`) === 'off')
     if (rules.preventSimultaneousProduceRest && agriculturalEmployees.length > 1 && !allAgriculturalStaffPinnedOff) {
@@ -706,23 +722,40 @@ export async function generateSchedule(input) {
   if (rules.fixShiftStaffing) {
     const shortfalls = employees.map(employee => `monthly_rest_under_${employee.id}`)
     const allRestConstraints = shortfalls.map((name, i) => ({ name: `rest_met_${i}`, vars: [{ name, coef: 1 }], bnds: { type: glpk.GLP_FX, lb: 0, ub: 0 } }))
+    const personalFulls = employees.filter(canWorkFullShift).map(employee => dates.filter(date => !fixed.has(`${employee.id}:${date}`)).map(date => variable(employee.id, date, 'full'))).filter(vars => vars.length)
+    const fullBounds = personalFulls.length ? [{ name: 'personal_full_max', type: glpk.GLP_LO, lb: 0, ub: 0 }] : []
+    const fullConstraints = personalFulls.map((vars, i) => ({ name: `personal_full_${i}`, vars: [{ name: 'personal_full_max', coef: 1 }, ...vars.map(v => ({ name: v.name, coef: -1 }))], bnds: { type: glpk.GLP_LO, lb: 0, ub: 0 } }))
+    const fullObjective = personalFulls.length ? [...personalFulls.flat().map(v => ({ name: v.name, coef: 1 })), { name: 'personal_full_max', coef: 2 }] : []
     const allRestSolution = glpk.solve({
       ...lp,
-      objective: { direction: glpk.GLP_MIN, name: 'monthly_rest_feasible', vars: [] },
-      subjectTo: [...lp.subjectTo, ...allRestConstraints],
-    }, { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: 5 })
-    const restSolution = [glpk.GLP_OPT, glpk.GLP_FEAS].includes(allRestSolution.result.status) ? allRestSolution : glpk.solve({
+      bounds: [...lp.bounds, ...fullBounds],
+      objective: { direction: glpk.GLP_MIN, name: 'monthly_rest_feasible', vars: fullObjective },
+      subjectTo: [...lp.subjectTo, ...allRestConstraints, ...fullConstraints],
+    }, { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: input.restTimeLimit ?? 5, mipgap: 0.01 })
+    const solved = solution => [glpk.GLP_OPT, glpk.GLP_FEAS].includes(solution.result.status)
+    const leastShortfall = seconds => glpk.solve({
       ...lp,
-      bounds: [...lp.bounds, { name: 'rest_short_max', type: glpk.GLP_LO, lb: 0, ub: 0 }],
-      subjectTo: [...lp.subjectTo, ...shortfalls.map((name, i) => ({ name: `rest_short_${i}`, vars: [{ name: 'rest_short_max', coef: 1 }, { name, coef: -1 }], bnds: { type: glpk.GLP_LO, lb: 0, ub: 0 } }))],
+      bounds: [...lp.bounds, ...fullBounds, { name: 'rest_short_max', type: glpk.GLP_LO, lb: 0, ub: 0 }],
+      subjectTo: [...lp.subjectTo, ...shortfalls.map((name, i) => ({ name: `rest_short_${i}`, vars: [{ name: 'rest_short_max', coef: 1 }, { name, coef: -1 }], bnds: { type: glpk.GLP_LO, lb: 0, ub: 0 } })), ...fullConstraints],
       objective: { direction: glpk.GLP_MIN, name: 'monthly_rest_first', vars: [
-        { name: 'rest_short_max', coef: employees.length * dates.length + 1 },
-        ...shortfalls.map(name => ({ name, coef: 1 })),
+        { name: 'rest_short_max', coef: (employees.length * dates.length + 1) * 1_000 },
+        ...shortfalls.map(name => ({ name, coef: 1_000 })),
+        ...fullObjective,
       ] },
-    }, { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: 5, mipgap: 0.001 })
-    if ([glpk.GLP_OPT, glpk.GLP_FEAS].includes(restSolution.result.status)) {
+    }, { msglev: glpk.GLP_MSG_OFF, presol: true, tmlim: seconds, mipgap: 0.001 })
+    let restSolution = solved(allRestSolution) ? allRestSolution : leastShortfall(input.restTimeLimit ?? 5)
+    if (!solved(restSolution)) restSolution = leastShortfall(input.restTimeLimit ?? 8)
+    // Without this bound, later passes may trade away all of a regular's rest.
+    if (!solved(restSolution) && restSolution.result.status !== glpk.GLP_NOFEAS) return { error: '계산 시간 안에 월 휴무를 지키는 근무표를 찾지 못했습니다. 다시 탐색해 주세요. 기존 근무표는 유지했습니다.' }
+    if (solved(restSolution)) {
       restPreservingSolution = restSolution
       for (const name of shortfalls) up([{ name, coef: 1 }], Math.round(restSolution.result.vars[name] ?? 0))
+      if (personalFulls.length) {
+        const used = vars => vars.filter(v => restSolution.result.vars[v.name] > 0.5).length
+        up(personalFulls.flat(), used(personalFulls.flat()))
+        const most = Math.max(...personalFulls.map(used))
+        for (const vars of personalFulls) up(vars, most)
+      }
     }
   }
   const strictNames = new Set([...ruleViolationSlacks,...regularStaffingSlacks, ...dailyStaffingSlacks, ...fallbackStaffingSlacks, ...splitFallbackStaffingSlacks, ...splitTargetStaffingSlacks].map(item => item.name))

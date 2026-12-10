@@ -14,7 +14,7 @@ import { createOvertimeWorkbook } from './overtime-export.js'
 import { assignStoreDuties, dutyGroups, dutyPeriods, eligibleStoreDuty } from './store-duty.js'
 import { createOvertimeHwpxArchive } from './overtime-hwpx.js'
 import { confirmationToken } from './confirmation.js'
-import { defaultRules, defaultOperationRules, defaultRulePriorities, normalizeRules, validDate, monthDates, weekDates, restTarget, validateSchedule, seoulDateKey } from './planner.js'
+import { defaultRules, defaultOperationRules, defaultRulePriorities, normalizeRules, validDate, monthDates, weekDates, restTarget, validateSchedule, seoulDateKey, canWorkFullShift } from './planner.js'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -916,15 +916,16 @@ app.put('/api/shifts', requireAdmin, async (req, res) => {
   const settings = await readSettings()
   const explicitPastEdit = date < seoulDateKey() && settings.editablePastShiftDates.includes(date)
   if (date < seoulDateKey() && !explicitPastEdit) return res.status(409).json({ error: `${date}는 지난 날짜라 고정되어 수정할 수 없습니다.` })
-  const employeeRecord = await db.prepare('SELECT id, employment_type AS employmentType FROM employees WHERE id = ? AND active = 1').get(Number(employeeId))
+  const employeeRecord = await db.prepare('SELECT id, employment_type AS employmentType, work_rules FROM employees WHERE id = ? AND active = 1').get(Number(employeeId))
   if (!employeeRecord) return res.status(404).json({ error: '재직 직원을 찾을 수 없습니다.' })
   const employee = Number(employeeId)
-  if (code === 'full') {
+  if (code === 'full' && !canWorkFullShift({ workRules: JSON.parse(employeeRecord.work_rules) })) {
     const isWeekend = [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay())
     if (employeeRecord.employmentType !== '정규직' || !settings.operations.weekendRegularFullShift || !isWeekend) return res.status(422).json({ error: '종일근무는 주말 정규직만 배정할 수 있습니다.' })
     const [weekStart, , , , , , weekEnd] = weekDates(date)
     if (await db.prepare("SELECT 1 FROM shifts WHERE employee_id = ? AND code = 'full' AND shift_date >= ? AND shift_date <= ? AND shift_date != ?").get(employee, weekStart, weekEnd, date)) return res.status(422).json({ error: '정규직 한 명은 한 주에 종일근무를 한 번만 할 수 있습니다.' })
-    if (await db.prepare("SELECT 1 FROM shifts WHERE shift_date = ? AND code = 'full' AND employee_id != ?").get(date, employee)) return res.status(422).json({ error: '주말 하루에는 정규직 한 명만 종일근무할 수 있습니다.' })
+    const othersOnFull = await db.prepare("SELECT e.work_rules FROM shifts s JOIN employees e ON e.id = s.employee_id WHERE s.shift_date = ? AND s.code = 'full' AND s.employee_id != ?").all(date, employee)
+    if (othersOnFull.some(other => !canWorkFullShift({ workRules: JSON.parse(other.work_rules) }))) return res.status(422).json({ error: '주말 하루에는 정규직 한 명만 종일근무할 수 있습니다.' })
   }
   if (!explicitPastEdit && await db.prepare('SELECT 1 FROM shift_locks WHERE employee_id = ? AND shift_date = ?').get(employee, date)) return res.status(409).json({ error: `${date}에 이미 입력한 근무는 확정되어 수정할 수 없습니다. 빈칸만 편집해 주세요.` })
   const previous = await db.prepare('SELECT code FROM shifts WHERE employee_id = ? AND shift_date = ?').get(employee, date)

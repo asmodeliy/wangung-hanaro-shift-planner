@@ -25,6 +25,7 @@ export function EmployeesPage({ app }: { app: AppState }) {
               <b>{employee.name}
                 {employee.produceQualified && <small className="tag tag-blue">농산</small>}
                 {employee.produceBackup && <small className="tag tag-blue">농산 대직</small>}
+                {employee.workRules?.fullShift && <small className="tag tag-blue">종일 가능</small>}
               </b>
               <small>{employee.notes || '메모 없음'}</small>
             </span>

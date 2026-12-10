@@ -20,7 +20,7 @@ const ruleFields: [NumericOperation, string, string][] = [
   ['functionalMinOnDuty', '일반직 최소 출근', '명'],
   ['supportMaxOff', '계약직 최대 휴무', '명'],
   ['supportMaxRequestsPerDate', '계약직 날짜별 희망휴무 한도', '명'],
-  ['produceOpenCount', '농산 담당 오픈 최소 인원', '명'],
+  ['produceOpenCount', '농산 오픈 최소 인원(담당·대직)', '명'],
   ['maxConsecutiveWorkDays', '최대 연속근무 (0은 제한 없음)', '일'],
   ['maxWishDaysPerEmployee', '월 희망휴무 한도 (0은 제한 없음)', '일'],
   ['requestDueDay', '희망휴무 취합일', '일'],
@@ -38,7 +38,7 @@ const priorityRows: { key: RulePriorityKey; title: string; status: (operations: 
   { key: 'monthlyRest', title: '월 기준 휴무 일수', status: () => '켜짐', detail: o => o.monthlyRestMode === 'fixed' ? `매월 ${o.monthlyRestDays}일` : '주말·공휴일 수에 맞춤' },
   { key: 'employeeRules', title: '직원별 고정 휴무·가능 근무', status: (_o, _s, count) => count ? `켜짐 · 직원 ${count}명` : '꺼짐', detail: () => '직원별 근무 가능 유형과 반복 휴무' },
   { key: 'daysOffPairs', title: '동시 휴무 제한', status: (_o, s) => s.daysOffPairs.length ? `켜짐 · ${s.daysOffPairs.length}쌍` : '꺼짐', detail: () => '지정한 직원 조합은 같은 날 휴무 금지' },
-  { key: 'produceOpening', title: '농산 담당자 또는 대직자 오픈', status: o => o.requireProduceOpener ? '켜짐' : '꺼짐', detail: o => `담당자·대직자 중 1명 배치${o.produceOpenCount ? ` · 담당 오픈 최소 ${o.produceOpenCount}명은 별도 적용` : ''}` },
+  { key: 'produceOpening', title: '농산 담당자 또는 대직자 오픈', status: o => o.requireProduceOpener ? '켜짐' : '꺼짐', detail: o => `담당자·대직자 중 1명 배치${o.produceOpenCount ? ` · 담당·대직 오픈 최소 ${o.produceOpenCount}명은 별도 적용` : ''}` },
   { key: 'produceCoverage', title: '농산 담당·대직자 동시 휴무 제한', status: o => o.preventSimultaneousProduceRest ? '켜짐' : '꺼짐', detail: () => '농산 담당·대직자가 2명 이상일 때 매일 1명 이상 출근' },
   { key: 'functionalMinimum', title: '일반직 최소 출근', status: o => o.functionalMinOnDuty > 0 ? '켜짐' : '꺼짐', detail: o => `하루 ${o.functionalMinOnDuty}명 · 종일근무 시 충족` },
   { key: 'supportRestLimit', title: '계약직 동시 휴무 상한', status: (o, _s, _count, contracts) => contracts > 0 && o.supportMaxOff < contracts ? '켜짐' : '꺼짐', detail: o => `하루 최대 ${o.supportMaxOff}명 휴무` },
@@ -157,7 +157,7 @@ export function SettingsPage({ app, onDirtyChange }: { app: AppState; onDirtyCha
               <span className="unit"><input type="number" min={1} max={100} value={ops[field]} onChange={event => setOp(field, Number(event.target.value))}/>명</span>
             </label>)}
           </div>
-          <p className="muted small">이 모드에서는 조별 인원을 기준으로 자동 편성합니다. 기존에 고정된 종일 근무는 오픈과 마감에 각각 한 명으로 계산합니다.</p>
+          <p className="muted small">이 모드에서는 조별 인원을 기준으로 자동 편성합니다. 종일 근무는 오픈과 마감에 각각 한 명으로 계산합니다. 인원이 부족해 휴무를 못 맞추면 직원 관리에서 ‘종일근무 가능’을 켜 주세요.</p>
         </> : <>
         <label className="check"><input type="checkbox" checked={ops.capDailyStaffingAtTarget} onChange={event => setOp('capDailyStaffingAtTarget', event.target.checked)}/><span>자동 편성에서 일일 목표 인원을 상한으로 사용 <small className="muted">기존 고정 근무는 유지하며, 직원별 기준보다 휴무가 늘어날 수 있습니다.</small></span></label>
         <label className="field">인원 산정 방식
