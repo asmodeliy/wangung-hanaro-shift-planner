@@ -415,6 +415,36 @@ test('generated full shifts are limited to weekend regular employees once per we
   assert.equal(disabled.shifts.some(shift => shift.code === 'full'), false)
 })
 
+test('종일은 하루에 한 명만 배정한다 (전체 인원 기준)', async () => {
+  const input = base()
+  const result = await generateSchedule(input)
+  verify(input, result)
+  for (const date of monthDates(input.month)) {
+    assert.ok(result.shifts.filter(shift => shift.date === date && shift.code === 'full').length <= 1, `${date} should have at most one full shift`)
+  }
+  const shifts = monthDates(input.month).flatMap(date => input.employees.map(employee => ({ employeeId: employee.id, date, code: employee.id === 1 && date === '2026-02-07' ? 'full' : employee.id === 2 && date === '2026-02-07' ? 'full' : 'off' })))
+  const issues = validateSchedule({ ...input, shifts }).issues.map(issue => issue.text)
+  assert.ok(issues.some(text => text.includes('2026-02-07 종일근무 2명')), `expected global full-day limit issue, got: ${issues.join(' | ')}`)
+})
+test('이미 종일이 두 명인 지난 날짜가 있어도 남은 날짜는 편성한다', async () => {
+  const input = base()
+  input.lockedThroughDate = '2026-02-07'
+  input.existingShifts = [1, 2].map(employeeId => ({ employeeId, date: '2026-02-07', code: 'full' }))
+  const result = await generateSchedule(input)
+  assert.equal(result.error, undefined)
+  for (const date of monthDates(input.month).filter(date => date > input.lockedThroughDate)) {
+    assert.ok(result.shifts.filter(shift => shift.date === date && shift.code === 'full').length <= 1, `${date} should have at most one full shift`)
+  }
+  const checked = validateSchedule({ ...input, shifts: result.shifts })
+  assert.equal(checked.issues.some(issue => issue.text.includes('종일근무 2명')), false)
+  assert.ok(checked.warnings.some(issue => issue.text.includes('2026-02-07 종일근무 2명')))
+})
+test('앞으로의 고정칸에 종일이 두 명이면 날짜와 원인을 알려준다', async () => {
+  const input = { ...base(), mode: 'fill', lockedThroughDate: '2026-01-31' }
+  input.existingShifts = [1, 2].map(employeeId => ({ employeeId, date: '2026-02-14', code: 'full' }))
+  const result = await generateSchedule(input)
+  assert.match(result.error ?? '', /2026-02-14 .*종일근무 2명/)
+})
 test('validator rejects weekday, contract and repeated weekly full shifts', () => {
   const input = { ...base(), month: '2026-02' }
   const shifts = monthDates(input.month).flatMap(date => input.employees.map(employee => ({

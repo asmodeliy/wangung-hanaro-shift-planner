@@ -130,7 +130,7 @@ export function EmployeeDialog({ employee, onClose, onSave, onDelete }: { employ
         <option value="both">오픈·마감 모두 가능</option><option value="open">오픈만 가능</option><option value="close">마감만 가능</option>
       </select>
     </label>
-    {workRules.allowedShifts.length === 2 && <label className="check"><input type="checkbox" checked={Boolean(workRules.fullShift)} onChange={e => setWorkRules(value => ({ ...value, fullShift: e.target.checked }))}/><span>종일근무 가능 <small className="muted">평일·주말 모두 종일 배정이 가능합니다. 자동 편성은 오픈·마감 인원 고정일 때, 휴무일수를 맞추는 데 필요한 만큼만 배정합니다.</small></span></label>}
+    {workRules.allowedShifts.length === 2 && <label className="check"><input type="checkbox" checked={Boolean(workRules.fullShift)} onChange={e => setWorkRules(value => ({ ...value, fullShift: e.target.checked }))}/><span>종일근무 가능 <small className="muted">평일·주말 모두 종일 배정이 가능합니다. 하루에 종일근무는 한 명만 배정합니다. 자동 편성은 오픈·마감 인원 고정일 때, 휴무일수를 맞추는 데 필요한 만큼만 배정합니다.</small></span></label>}
     <fieldset className="recurring">
       <legend>정기휴무 · 매월 몇 번째 요일</legend>
       {weekdays.map((weekday, day) => <div className="recurring-row" key={day}>

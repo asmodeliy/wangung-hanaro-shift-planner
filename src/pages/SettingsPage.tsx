@@ -34,7 +34,7 @@ const priorityFields: [NumericOperation, string][] = [
 const priorityRows: { key: RulePriorityKey; title: string; status: (operations: Operations, settings: Settings, activeCount: number, contractCount: number) => string; detail: (operations: Operations, settings: Settings) => string }[] = [
   { key: 'minimumStaffing', title: '일일 최소 인원', status: (o) => (o.fixShiftStaffing || (o.staffingMode === 'combined' ? o.weekdayMinimum > 0 || o.weekendMinimum > 0 : o.weekdayRegularMinimum + o.weekdayContractMinimum + o.weekendRegularMinimum + o.weekendContractMinimum > 0)) ? '켜짐' : '꺼짐', detail: o => o.fixShiftStaffing ? '오픈·마감 고정 인원 적용 (항상 필수)' : o.staffingMode === 'combined' ?`평일 ${o.weekdayMinimum}명 · 주말 ${o.weekendMinimum}명` : '담당 직무별 기준 적용' },
   { key: 'regularCoverage', title: '정규직 오픈·마감 배치', status: o => o.requireRegularEachShift ? '켜짐' : '꺼짐', detail: () => '하루 정규직 1명 이상 근무 · 오픈·마감은 가능한 범위' },
-  { key: 'weekendRegularFullShift', title: '주말 정규직 종일근무', status: o => o.weekendRegularFullShift ? '켜짐' : '꺼짐', detail: () => '선택 배정 · 날짜별 최대 1명 · 직원별 주 1회 · 평일 종일 금지' },
+  { key: 'weekendRegularFullShift', title: '주말 정규직 종일근무', status: o => o.weekendRegularFullShift ? '켜짐' : '꺼짐', detail: () => '선택 배정 · 하루 최대 1명 · 직원별 주 1회 · 평일 종일 금지' },
   { key: 'monthlyRest', title: '월 기준 휴무 일수', status: () => '켜짐', detail: o => o.monthlyRestMode === 'fixed' ? `매월 ${o.monthlyRestDays}일` : '주말·공휴일 수에 맞춤' },
   { key: 'employeeRules', title: '직원별 고정 휴무·가능 근무', status: (_o, _s, count) => count ? `켜짐 · 직원 ${count}명` : '꺼짐', detail: () => '직원별 근무 가능 유형과 반복 휴무' },
   { key: 'daysOffPairs', title: '동시 휴무 제한', status: (_o, s) => s.daysOffPairs.length ? `켜짐 · ${s.daysOffPairs.length}쌍` : '꺼짐', detail: () => '지정한 직원 조합은 같은 날 휴무 금지' },
@@ -208,7 +208,7 @@ export function SettingsPage({ app, onDirtyChange }: { app: AppState; onDirtyCha
               value={ops[field]} onChange={event => setOp(field, Number(event.target.value))}/>{unit}</span>
           </label>)}
         </div>
-        <label className="check"><input type="checkbox" checked={ops.allowFullShiftGeneration} onChange={event => setOp('allowFullShiftGeneration', event.target.checked)}/><span>자동 편성에서 주말 종일근무 생성 허용 <small className="muted">정규직만 가능하며 한 주에 최대 1회입니다.</small></span></label>
+        <label className="check"><input type="checkbox" checked={ops.allowFullShiftGeneration} onChange={event => setOp('allowFullShiftGeneration', event.target.checked)}/><span>자동 편성에서 주말 종일근무 생성 허용 <small className="muted">정규직만 가능하며 한 주에 최대 1회입니다. 종일은 하루에 한 명만 배정합니다.</small></span></label>
       </section>
 
       <section className="panel pad rule-priority-panel settings-card-priority">

@@ -294,6 +294,18 @@ test('manager cannot manually assign the same regular employee full shifts on bo
     await call('/api/shifts', 'PUT', { employeeId: 1, date: sunday, code: '' })
   }
 })
+test('하루에 한 명만 종일근무할 수 있다', async () => {
+  const date = '2026-12-19'
+  try {
+    assert.equal((await call('/api/shifts', 'PUT', { employeeId: 1, date, code: 'full' })).status, 200)
+    const conflict = await call('/api/shifts', 'PUT', { employeeId: 2, date, code: 'full' })
+    assert.equal(conflict.status, 422)
+    assert.match(conflict.data.error, /하루에 종일근무는 한 명만/)
+  } finally {
+    await call('/api/shifts', 'PUT', { employeeId: 1, date, code: '' })
+    await call('/api/shifts', 'PUT', { employeeId: 2, date, code: '' })
+  }
+})
 test('manager gets distinct complete automatic schedule options and can apply one', async () => {
   const month = '2026-12'
   const result = await call('/api/shifts/options', 'POST', { month, mode: 'replace', offset: 0 })

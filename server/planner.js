@@ -182,9 +182,11 @@ export function validateSchedule({ month, employees, settings, holidays, shifts,
       }
     }
     for (const code of ['open', 'close']) if (rules.requireRegularEachShift && !regularEmployees.some(e => covers(entries.get(`${e.id}:${date}`), code))) issues.push({ date, text: `${date} ${code === 'open' ? '오픈' : '마감'} 정규직 없음` })
-    if (rules.weekendRegularFullShift && rules.allowFullShiftGeneration && [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay())) {
-      const regularFullCount = employees.filter(employee => employee.employmentType === '정규직' && !canWorkFullShift(employee) && entries.get(`${employee.id}:${date}`) === 'full').length
-      if (regularFullCount > 1) issues.push({ date, text: `${date} 주말 정규직 종일근무 ${regularFullCount}명 (최대 1명)` })
+    const fullCount = employees.filter(employee => entries.get(`${employee.id}:${date}`) === 'full').length
+    if (fullCount > 1) {
+      // Frozen past days cannot be repaired by a new plan, so they only warn.
+      const notices = date > lockedThroughDate ? issues : warnings
+      notices.push({ date, text: `${date} 종일근무 ${fullCount}명 (하루 1명 한도)` })
     }
     for (const shift of shifts.filter(item => item.date === date && item.code === 'full')) {
       const employee = employees.find(item => item.id === shift.employeeId)
@@ -318,6 +320,8 @@ export async function generateSchedule(input) {
       }
     }
     if (date > lockedThroughDate) {
+      const pinnedFull = employees.filter(employee => fixed.get(`${employee.id}:${date}`) === 'full')
+      if (pinnedFull.length > 1) fixedConflicts.push(`${date} ${pinnedFull.map(employee => employee.name).join('·')} 고정 종일근무 ${pinnedFull.length}명 (하루 1명 한도)`)
       const pinnedOff = regularEmployees.filter(employee => fixed.get(`${employee.id}:${date}`) === 'off')
       if (rules.requireRegularEachShift && pinnedOff.length > 0 && pinnedOff.length === regularEmployees.length) fixedConflicts.push(`${date} 정규직 전원이 고정휴무입니다`)
       if (rules.preventSimultaneousRegularRest && pinnedOff.length > 1) fixedConflicts.push(`${date} ${pinnedOff.map(employee => employee.name).join('·')} 정규직 동시휴무 금지와 고정휴무 충돌`)
@@ -588,10 +592,9 @@ export async function generateSchedule(input) {
       // but a day with every regular off is avoidable and must never be emitted.
       lo(regularEmployees.flatMap(e => ['open', 'close', 'full'].map(code => variable(e.id, date, code))), 1)
     }
-    if (rules.weekendRegularFullShift && rules.allowFullShiftGeneration && [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay())) {
-      const regularFullShifts = employees.filter(employee => employee.employmentType === '정규직' && !canWorkFullShift(employee)).map(employee => variable(employee.id, date, 'full'))
-      up(regularFullShifts, 1)
-    }
+    // 종일은 하루에 한 명만 배정한다 (정규직·계약직, 종일근무 가능 여부 무관).
+    // 이미 두 명이 들어간 지난 날짜는 그대로 두어야 나머지 날짜를 편성할 수 있다.
+    up(employees.map(employee => variable(employee.id, date, 'full')), Math.max(1, employees.filter(employee => fixed.get(`${employee.id}:${date}`) === 'full').length))
     const weekday = new Date(`${date}T00:00:00Z`).getUTCDay()
     if (rules.weekendRegularFullShift && rules.allowFullShiftGeneration && weekday === 6) {
       // Full shifts are only possible on Saturday and Sunday, so this paired-day

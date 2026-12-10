@@ -202,18 +202,20 @@ export function useApp() {
   const cycleShift = (employee: Employee, date: string, shift?: Shift): ShiftCode | '' => {
     if (shift?.code === 'open') return 'close'
     if (shift?.code === 'close') {
-      const cleared = (person?: Employee) => person?.workRules?.fullShift === true && person.workRules.allowedShifts.length === 2
+      // 종일은 하루 한 명: 이미 있으면 건너뛰고 휴무로 넘어간다.
+      if (shifts.some(item => item.code === 'full' && item.date === date && item.employeeId !== employee.id && employees.some(person => person.id === item.employeeId && person.active))) return 'off'
+      const cleared = (person: Employee) => person?.workRules?.fullShift === true && person.workRules.allowedShifts.length === 2
       if (cleared(employee)) return 'full'
       const weekday = new Date(`${date}T00:00:00Z`).getUTCDay()
       const weekStart = new Date(`${date}T00:00:00Z`)
       weekStart.setUTCDate(weekStart.getUTCDate() - (weekday + 6) % 7)
       const weekStartKey = weekStart.toISOString().slice(0, 10)
       const canAssignFull = employee.employmentType === '정규직' && settings.operations.weekendRegularFullShift && [0, 6].includes(weekday)
-        && !shifts.some(item => item.code === 'full' && ((item.employeeId === employee.id && item.date !== date && (() => {
+        && !shifts.some(item => item.code === 'full' && item.employeeId === employee.id && item.date !== date && (() => {
           const assignedWeek = new Date(`${item.date}T00:00:00Z`)
           assignedWeek.setUTCDate(assignedWeek.getUTCDate() - (assignedWeek.getUTCDay() + 6) % 7)
           return assignedWeek.toISOString().slice(0, 10) === weekStartKey
-        })()) || (item.date === date && item.employeeId !== employee.id && !cleared(employees.find(person => person.id === item.employeeId)))))
+        })())
       return canAssignFull ? 'full' : 'off'
     }
     if (shift?.code === 'full') return 'off'
