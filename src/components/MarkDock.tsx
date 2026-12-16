@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type { AppState } from '../hooks/useApp'
 import type { Mark } from '../lib/marks'
 import { api, messageOf } from '../lib/api'
+import { customReplyOption, isPresetReplyEmail, presetReplyEmails, readSavedReplyEmail, saveReplyEmail } from '../lib/feedbackEmail'
 import { toast } from '../lib/ui'
 import { monthKey, monthLabel } from '../lib/schedule'
 import { Icon } from './Icon'
@@ -13,12 +14,10 @@ const markLimit = 60
 export function MarkDock({ app, marks, onRemove, onClose, onSent }: { app: AppState; marks: Mark[]; onRemove: (mark: Mark) => void; onClose: () => void; onSent: () => void }) {
   const [reason, setReason] = useState('')
   const [note, setNote] = useState('')
-  const [email, setEmail] = useState('')
+  const [email, setEmail] = useState(readSavedReplyEmail)
+  const [customEmailMode, setCustomEmailMode] = useState(() => !isPresetReplyEmail(readSavedReplyEmail()))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  useEffect(() => {
-    void api<{ replyEmail: string }>('/api/feedback/status').then(status => setEmail(current => current || status.replyEmail)).catch(() => {})
-  }, [])
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !document.querySelector('dialog[open]')) onClose() }
     window.addEventListener('keydown', onKey)
@@ -42,6 +41,7 @@ export function MarkDock({ app, marks, onRemove, onClose, onSent }: { app: AppSt
     }).forEach(([key, value]) => form.set(key, value))
     try {
       await api('/api/feedback', { method: 'POST', body: form })
+      saveReplyEmail(email)
       toast('접수했습니다. 처리되면 메일로 알려드립니다.')
       onSent()
     } catch (cause) { setError(messageOf(cause, '보내지 못했습니다.')) }
@@ -60,7 +60,22 @@ export function MarkDock({ app, marks, onRemove, onClose, onSent }: { app: AppSt
       <button type="button" key={item} aria-pressed={reason === item} onClick={() => setReason(reason === item ? '' : item)}>{item}</button>)}</div>
     <div className="mark-fields">
       <input aria-label="어떻게 되어야 하는지" value={note} maxLength={1000} onChange={event => setNote(event.target.value)} placeholder="어떻게 되어야 하는지 한 줄 (선택)"/>
-      <input aria-label="답변받을 왕궁농협 메일" type="email" required value={email} maxLength={254} autoComplete="email" onChange={event => setEmail(event.target.value)} placeholder="답변받을 메일"/>
+      <div className="mark-email">
+        <select aria-label="답변받을 왕궁농협 메일" value={customEmailMode ? customReplyOption : email} onChange={event => {
+          const value = event.target.value
+          if (value === customReplyOption) {
+            setCustomEmailMode(true)
+            if (isPresetReplyEmail(email)) setEmail('')
+          } else {
+            setCustomEmailMode(false)
+            setEmail(value)
+          }
+        }}>
+          {presetReplyEmails.map(address => <option key={address} value={address}>{address}</option>)}
+          <option value={customReplyOption}>직접 입력</option>
+        </select>
+        {customEmailMode && <input aria-label="답변받을 메일 직접 입력" type="email" required value={email} maxLength={254} autoComplete="email" onChange={event => setEmail(event.target.value)} placeholder="답변받을 메일"/>}
+      </div>
       <button className="btn btn-primary" disabled={busy}>{busy ? '보내는 중' : '보내기'}</button>
     </div>
     {error && <p className="mark-error" role="alert">{error}</p>}

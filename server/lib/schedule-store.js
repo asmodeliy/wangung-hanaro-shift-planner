@@ -24,10 +24,28 @@ export async function recordScheduleHistory(month, username, action) {
   await db.prepare(historyPruneSql).run(month, month, historyLimitPerMonth)
 }
 export async function activeEmployees() {
-  return (await db.prepare('SELECT id, name, employment_type AS employmentType, duty_type AS dutyType, produce_qualified AS produceQualified, produce_backup AS produceBackup, active, notes, work_rules FROM employees WHERE active = 1 ORDER BY sort_order, id').all()).map(({ work_rules, produceQualified, produceBackup, ...employee }) => ({ ...employee, produceQualified: Boolean(produceQualified), produceBackup: Boolean(produceBackup), workRules: JSON.parse(work_rules) }))
+  return (await db.prepare('SELECT id, name, employment_type AS employmentType, duty_type AS dutyType, produce_qualified AS produceQualified, produce_backup AS produceBackup, active, resigned_date AS resignedDate, notes, work_rules FROM employees WHERE active = 1 ORDER BY sort_order, id').all()).map(({ work_rules, produceQualified, produceBackup, ...employee }) => ({ ...employee, produceQualified: Boolean(produceQualified), produceBackup: Boolean(produceBackup), workRules: JSON.parse(work_rules) }))
+}
+function addDays(date, offset) {
+  const next = new Date(`${date}T00:00:00Z`)
+  next.setUTCDate(next.getUTCDate() + offset)
+  return next.toISOString().slice(0, 10)
+}
+function expandHoliday(item) {
+  const anchor = item.date.slice(0, 10)
+  const span = Math.max(1, Math.round((new Date(item.end) - new Date(item.start)) / 86_400_000))
+  // date-holidays uses `korean 01-0-01 P3D` for 설날, which anchors on 설날 당일 (lunar 1/1)
+  // rather than the eve, so shift non-substitute 3-day 설날 back by one day.
+  if (!item.substitute && item.name === '설날' && span === 3) {
+    return [-1, 0, 1].map(offset => ({ date: addDays(anchor, offset), name: item.name }))
+  }
+  return Array.from({ length: span }, (_, offset) => ({ date: addDays(anchor, offset), name: item.name }))
 }
 export function holidaysFor(year, settings) {
-  const holidays = new Holidays('KR').getHolidays(year).filter(item => item.type === 'public').map(item => ({ date: item.date.slice(0, 10), name: item.name }))
+  const holidays = new Holidays('KR').getHolidays(year)
+    .filter(item => item.type === 'public')
+    .flatMap(expandHoliday)
+    .filter(item => item.date.startsWith(`${year}-`))
   const custom = settings.additionalHolidays.filter(date => date.startsWith(`${year}-`)).map(date => ({ date, name: '추가 공휴일' }))
   return [...new Map([...holidays, ...custom].map(item => [item.date, item])).values()].sort((a, b) => a.date.localeCompare(b.date))
 }

@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { expandPartTimeFixedShifts } from '../../shared/part-time.mjs'
 import db from '../postgres.js'
 import { buildScheduleWorkbook } from '../export.js'
 import { buildSchedulePdf } from '../exportPdf.js'
@@ -27,19 +28,28 @@ async function exportPayload(req) {
   const activeIds = new Set(employees.map(employee => employee.id))
   const data = []
   for (const month of months) {
-    const planned = await db.prepare(`SELECT employee_id AS employeeId, shift_date AS date, code, ${shiftWorkColumns} FROM shifts WHERE shift_date >= ? AND shift_date < ? ORDER BY shift_date, employee_id`).all(`${month}-01`, `${nextMonth(month)}-01`)
-    const shifts = (actual ? applyActualShifts(planned, await readActualShifts(`${month}-01`, monthDates(month).at(-1))) : planned)
-      .filter(shift => activeIds.has(shift.employeeId))
+    const dates = monthDates(month)
     const holidays = holidaysFor(Number(month.slice(0, 4)), settings).filter(item => item.date.startsWith(`${month}-`))
+    const stored = await db.prepare(`SELECT employee_id AS employeeId, shift_date AS date, code, ${shiftWorkColumns} FROM shifts WHERE shift_date >= ? AND shift_date < ? ORDER BY shift_date, employee_id`).all(`${month}-01`, `${nextMonth(month)}-01`)
+    const planned = expandPartTimeFixedShifts({ employees, shifts: stored, dates, holidays })
+    const shifts = (actual ? applyActualShifts(planned, await readActualShifts(`${month}-01`, dates.at(-1))) : planned)
+      .filter(shift => activeIds.has(shift.employeeId))
     const storeDuties = Object.fromEntries(Object.entries(settings.storeDuties ?? {}).filter(([date]) => date.startsWith(`${month}-`)))
-    data.push({ month, employees, shifts, holidays, storeDuties, actual, restTarget: restTarget(monthDates(month), holidays.map(item => item.date), settings.operations) })
+    data.push({ month, employees, shifts, holidays, storeDuties, actual, restTarget: restTarget(dates, holidays.map(item => item.date), settings.operations) })
   }
   const times = settings.shiftTimes
+  const partTimeRows = employees
+    .filter(employee => employee.dutyType === 'partTime' && employee.workRules?.partTimeSchedule)
+    .map(employee => {
+      const s = employee.workRules.partTimeSchedule
+      return { label: `파트타이머(${employee.name})`, start: s.start, end: `${s.end} (휴게 ${s.breakMinutes}분)` }
+    })
   const timeRows = [
     { label: '오픈(정규직)', ...times.open.regular }, { label: '오픈(계약직)', ...times.open.contract },
     { label: '마감(정규직)', ...times.close.regular }, { label: '마감(계약직)', ...times.close.contract },
     { label: '농산 오픈', ...times.produceOpen },
     ...(settings.storeDutyGroups.compose.length ? [{ label: '컴포즈', ...times.compose }] : []),
+    ...partTimeRows,
   ]
   const label = layout === 'calendar' ? '달력' : '월표'
   const base = `${actual ? '실근무표' : '근무표'}_${label}_${months.length === 1 ? months[0] : `${months[0]}_${months.at(-1)}`}`

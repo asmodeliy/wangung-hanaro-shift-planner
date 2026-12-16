@@ -51,6 +51,8 @@ export function useApp() {
     return plannedCode === shift.code ? [] : [{ ...shift, plannedCode }]
   })
 
+  const activeIds = new Set(data.activeEmployees.map(employee => employee.id))
+
   return {
     ...session, ...data, ...planner,
     isAdmin, restTarget, notices, dismissNotice, actualShiftChanges,
@@ -58,7 +60,8 @@ export function useApp() {
     employeeStats: new Map(validation.stats.map(stat => [stat.employeeId, stat])),
     noticeDates: new Set(notices.flatMap(item => item.date ? [item.date] : [])),
     pendingCount: requests.filter(item => item.status === 'pending').length,
-    workCount: shifts.filter(shift => shift.code !== 'off').length,
+    workCount: shifts.filter(shift => activeIds.has(shift.employeeId) && shift.code !== 'off').length,
+    scheduledWorkCount: shifts.filter(shift => activeIds.has(shift.employeeId) && shift.code !== 'off' && shift.code !== 'partTime').length,
   }
 }
 

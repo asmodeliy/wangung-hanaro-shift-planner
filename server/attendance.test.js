@@ -157,3 +157,116 @@ test('a saved punch cannot be reassigned to a different employee with the same n
   assert.equal(result.unmatched.length, 1)
   assert.equal(result.overtime.length, 0)
 })
+
+test('자정 이후 익일 퇴근 기록은 조기퇴근이 아니라 초과근무로 계산한다', async () => {
+  const XLSX = await import('@e965/xlsx')
+  const { parseAttendanceWorkbook } = await import('./attendance.js')
+  const date = '2026-12-14'
+  const employees = [
+    { id: 1, name: '김은주' },
+    { id: 2, name: '차용호' },
+    { id: 3, name: '정지희' },
+  ]
+  const shifts = [
+    { employeeId: 1, date, code: 'close', start: '11:00', end: '20:00' },
+    { employeeId: 2, date, code: 'open', start: '08:00', end: '17:00' },
+    { employeeId: 3, date, code: 'open', start: '08:00', end: '17:00' },
+  ]
+  const workbook = XLSX.utils.book_new()
+  const sheet = XLSX.utils.aoa_to_sheet([
+    ['이름', '근무일자', '출근', '퇴근'],
+    ['김은주', date, '10:38', '20:00'],
+    ['김은주', date, '', '01:09'],
+    ['차용호', date, '07:53', '01:12'],
+    ['정지희', date, '08:00', '16:00'],
+  ])
+  XLSX.utils.book_append_sheet(workbook, sheet, '근태')
+  const parsed = parseAttendanceWorkbook(XLSX.write(workbook, { bookType: 'xlsx', type: 'buffer' }))
+  assert.equal(parsed.attendance.find(row => row.name === '김은주').checkOut, '01:09')
+
+  const result = compareAttendance({ report: parsed, employees, shifts, overtimeThresholdMinutes: 30, overtimeRoundMinutes: 30 })
+  const closeRow = result.rows.find(row => row.employeeName === '김은주')
+  assert.equal(closeRow.earlyMinutes, 0)
+  assert.equal(closeRow.actualOvertimeMinutes, 309)
+  assert.equal(closeRow.overtimeMinutes, 300)
+  assert.equal(closeRow.actualEndNextDay, true)
+  assert.doesNotMatch(closeRow.status, /조기퇴근/)
+  assert.match(closeRow.status, /초과근무 300분/)
+
+  const openRow = result.rows.find(row => row.employeeName === '차용호')
+  assert.equal(openRow.earlyMinutes, 0)
+  assert.equal(openRow.actualOvertimeMinutes, 492)
+  assert.equal(openRow.overtimeMinutes, 480)
+  assert.equal(openRow.actualEndNextDay, true)
+
+  const earlyRow = result.rows.find(row => row.employeeName === '정지희')
+  assert.equal(earlyRow.earlyMinutes, 60)
+  assert.equal(earlyRow.actualEndNextDay, undefined)
+  assert.match(earlyRow.status, /조기퇴근 60분/)
+
+  const missingIn = compareAttendance({
+    report: { from: date, to: date, attendance: [{ name: '김은주', normalizedName: '김은주', date, checkIn: null, checkOut: '01:09' }] },
+    employees: [{ id: 1, name: '김은주' }],
+    shifts: [{ employeeId: 1, date, code: 'open', start: '08:00', end: '17:00' }],
+    now: new Date('2026-12-16T00:00:00Z'),
+  })
+  assert.equal(missingIn.rows[0].earlyMinutes, 0)
+  assert.equal(missingIn.rows[0].actualOvertimeMinutes, 489)
+  assert.equal(missingIn.rows[0].actualEndNextDay, true)
+})
+
+test('퇴사자는 퇴사일 이후 근태 비교에서 제외되고, 퇴사일 미지정 퇴사자는 출근 기록 없는 날을 제외한다', () => {
+  const employees = [
+    { id: 1, name: '이화진', active: 0, resignedDate: '2026-11-30' },
+    { id: 2, name: '미지정퇴사', active: 0, resignedDate: null },
+  ]
+  const shifts = [
+    { employeeId: 1, date: '2026-11-30', code: 'open', start: '08:00', end: '17:00' },
+    { employeeId: 1, date: '2026-12-01', code: 'open', start: '08:00', end: '17:00' },
+    { employeeId: 2, date: '2026-11-30', code: 'close', start: '11:00', end: '20:00' },
+    { employeeId: 2, date: '2026-12-01', code: 'close', start: '11:00', end: '20:00' },
+  ]
+  const report = {
+    from: '2026-11-30',
+    to: '2026-12-01',
+    importedRows: 3,
+    attendance: [
+      { name: '이화진', normalizedName: '이화진', date: '2026-11-30', checkIn: '07:55', checkOut: '17:05' },
+      { name: '이화진', normalizedName: '이화진', date: '2026-12-01', checkIn: '07:55', checkOut: '17:05' },
+      { name: '미지정퇴사', normalizedName: '미지정퇴사', date: '2026-11-30', checkIn: '10:55', checkOut: '20:02' },
+    ],
+  }
+  const result = compareAttendance({ report, employees, shifts, now: new Date('2026-12-16T00:00:00Z') })
+  assert.deepEqual(
+    result.rows.map(row => [row.employeeName, row.date]),
+    [['미지정퇴사', '2026-11-30'], ['이화진', '2026-11-30']],
+  )
+  assert.equal(result.unmatched.length, 0)
+})
+
+test('근태 비교 결과와 시간외 목록에 채용 구분이 포함되어 정규직·계약직 분리 조회가 가능하다', () => {
+  const date = '2026-12-10'
+  const result = compareAttendance({
+    report: {
+      from: date,
+      to: date,
+      importedRows: 2,
+      attendance: [
+        { name: '정규직원', normalizedName: '정규직원', date, checkIn: '08:00', checkOut: '18:00' },
+        { name: '계약직원', normalizedName: '계약직원', date, checkIn: '08:30', checkOut: '18:30' },
+      ],
+    },
+    employees: [
+      { id: 1, name: '정규직원', employmentType: '정규직', active: 1 },
+      { id: 2, name: '계약직원', employmentType: '계약직', active: 1 },
+    ],
+    shifts: [
+      { employeeId: 1, date, code: 'open', start: '08:00', end: '17:00' },
+      { employeeId: 2, date, code: 'open', start: '08:30', end: '17:30' },
+    ],
+  })
+  assert.equal(result.rows.find(row => row.employeeName === '정규직원')?.employmentType, '정규직')
+  assert.equal(result.rows.find(row => row.employeeName === '계약직원')?.employmentType, '계약직')
+  assert.equal(result.overtime.find(row => row.employeeName === '정규직원')?.employmentType, '정규직')
+  assert.equal(result.overtime.find(row => row.employeeName === '계약직원')?.employmentType, '계약직')
+})

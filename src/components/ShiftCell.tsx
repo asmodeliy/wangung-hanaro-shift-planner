@@ -20,12 +20,13 @@ export function cellState(app: AppState, employee: Employee, date: string) {
   const netMinutes = shift?.code === 'partTime' ? netWorkMinutes(shift.start, shift.end, shift.breakMinutes) : null
   const description = [
     change ? `계획 ${label} → 실근무 ${shiftText[change.code]}` : label,
+    shift?.fixed && '고정',
     hours && `${hours.start}–${hours.end}`,
     netMinutes !== null && `휴게 ${shift?.breakMinutes}분 · 실근로 ${formatWorkMinutes(netMinutes)}`,
     request && `희망휴무 ${request.status === 'approved' ? '승인' : '신청'}`,
     pinned ? '고정됨 · 해제 후 수정' : pastLocked ? '지난 날짜 · 수정 잠금' : null,
   ].filter(Boolean).join(' · ')
-  return { shift, request, change, hours, netMinutes, label, description, pinned, frozen: pastLocked || pinned, canPin: app.isAdmin && Boolean(shift) && !pastLocked }
+  return { shift, request, change, hours, netMinutes, label, description, pinned, frozen: pastLocked || pinned, canPin: app.isAdmin && Boolean(shift) && !shift?.fixed && !pastLocked }
 }
 
 export function PinButton({ app, employee, date }: { app: AppState; employee: Employee; date: string }) {

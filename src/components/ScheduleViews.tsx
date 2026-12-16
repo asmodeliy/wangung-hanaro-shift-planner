@@ -11,10 +11,13 @@ const dayTone = (weekday: number, holiday: boolean) => weekday === 0 || holiday 
 const isOwn = (app: AppState, employee: Employee) => app.user?.role === 'employee' && employee.id === app.user.employeeId
 
 function StaffName({ employee, own }: { employee: Employee; own: boolean }) {
+  const partTimeSchedule = employee.workRules?.partTimeSchedule ?? employee.partTimeSchedule
   return <span className={`staff ${employee.employmentType === '계약직' ? 'is-contract' : ''}`} title={employee.employmentType ? `${employee.name} · ${employmentLabel(employee)}` : employee.name}>
     <span className="staff-name"><b>{employee.name}</b>{own && <em>나</em>}</span>
     <span className="staff-meta">
-      {employee.dutyType === 'partTime' ? <small>파트타이머</small> : employee.employmentType && <small>{employmentLabel(employee)}</small>}
+      {employee.dutyType === 'partTime'
+        ? <small>{partTimeSchedule ? `파트타이머 · ${partTimeSchedule.start}–${partTimeSchedule.end}` : '파트타이머'}</small>
+        : employee.employmentType && <small>{employmentLabel(employee)}</small>}
       {employee.produceQualified && <i>농산</i>}
       {employee.produceBackup && <i>대직</i>}
     </span>

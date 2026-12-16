@@ -19,3 +19,15 @@ test('원본 HWPX에 날짜, 실제 종료시각과 인정시간을 채우고 11
   assert.equal((await createOvertimeHwpxArchive(input)).extension, 'zip')
   assert.equal((await createOvertimeHwpxArchive({ ...input, overtime: overtime.slice(0, 1) })).extension, 'hwpx')
 })
+
+test('익일 퇴근 시간외 근무는 HWPX에 익일 시각과 인정시간을 채운다', async () => {
+  const files = await createOvertimeHwpxFiles({
+    from: '2026-12-01',
+    to: '2026-12-31',
+    overtime: [{ employeeId: 1, employeeName: '김은주', date: '2026-12-14', expectedEnd: '20:00', actualEnd: '01:09', actualEndNextDay: true, minutes: 300 }],
+  })
+  const zip = await JSZip.loadAsync(files[0].data)
+  const section = await zip.file('Contents/section0.xml').async('string')
+  assert.match(section, /익일 01:09/)
+  assert.match(section, /5시간/)
+})

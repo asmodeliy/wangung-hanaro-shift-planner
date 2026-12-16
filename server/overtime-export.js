@@ -3,6 +3,7 @@
 const edge = { style: 'thin', color: { argb: 'FF333333' } }
 const border = { top: edge, bottom: edge, left: edge, right: edge }
 const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/
+export const formatActualEnd = record => !record?.actualEnd ? '' : (record.actualEndNextDay || (record.expectedEnd && record.actualEnd < record.expectedEnd)) ? `익일 ${record.actualEnd}` : record.actualEnd
 
 export function groupOvertime({ from, to, overtime, employeeId }) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) throw new Error('기간 형식이 올바르지 않습니다.')
@@ -46,7 +47,7 @@ export async function createOvertimeWorkbook(input) {
     const count = Math.max(11, group.records.length)
     for (let i = 0; i < count; i++) {
       const row = sheet.getRow(7+i), r = group.records[i]; row.height = 24
-      if (r) { row.getCell(1).value = Number(r.date.slice(8)); row.getCell(3).value = r.expectedEnd ?? ''; row.getCell(9).value = r.actualEnd ?? ''; row.getCell(10).value = r.minutes / 60; row.getCell(10).numFmt = '0.00' }
+      if (r) { row.getCell(1).value = Number(r.date.slice(8)); row.getCell(3).value = r.expectedEnd ?? ''; row.getCell(9).value = formatActualEnd(r); row.getCell(10).value = r.minutes / 60; row.getCell(10).numFmt = '0.00' }
       for (let col = 1; col <= 16; col++) { const c = row.getCell(col); c.border = border; c.font = { name: '바탕', size: 9 }; c.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true } }
     }
     const total = 7 + count

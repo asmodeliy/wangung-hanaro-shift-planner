@@ -1,7 +1,7 @@
 ﻿import JSZip from 'jszip'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
-import { groupOvertime } from './overtime-export.js'
+import { formatActualEnd, groupOvertime } from './overtime-export.js'
 
 const template = fileURLToPath(new URL('./templates/overtime.hwpx', import.meta.url))
 const escapeXml = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'})[c])
@@ -42,7 +42,7 @@ export async function createOvertimeHwpxFiles(input) {
           const record = records[i]
           table = setCell(table, i+2, 0, record ? Number(record.date.slice(8)) : '')
           table = setCell(table, i+2, 2, record?.expectedEnd ?? '')
-          table = setCell(table, i+2, 8, record?.actualEnd ?? '')
+          table = setCell(table, i+2, 8, formatActualEnd(record))
           table = setCell(table, i+2, 9, record ? String(record.minutes / 60) : '')
         }
         return setCell(table, 13, 9, `${records.reduce((sum,r) => sum + r.minutes,0) / 60}시간`)

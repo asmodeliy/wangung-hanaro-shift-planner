@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Page } from '../types'
 import { api, messageOf } from '../lib/api'
+import { customReplyOption, isPresetReplyEmail, presetReplyEmails, readSavedReplyEmail, saveReplyEmail } from '../lib/feedbackEmail'
 import { toast, toastError } from '../lib/ui'
 import { PageHead } from '../components/PageHead'
 
@@ -51,7 +52,8 @@ export function FeedbackPage({ initialPage, isAdmin }: { initialPage: FeedbackPa
   const [detail, setDetail] = useState('')
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
-  const [replyEmail, setReplyEmail] = useState('')
+  const [replyEmail, setReplyEmail] = useState(readSavedReplyEmail)
+  const [customEmailMode, setCustomEmailMode] = useState(() => !isPresetReplyEmail(readSavedReplyEmail()))
   const [photos, setPhotos] = useState<File[]>([])
   const [mailReady, setMailReady] = useState(false)
   const [items, setItems] = useState<Item[] | null>(null)
@@ -65,8 +67,8 @@ export function FeedbackPage({ initialPage, isAdmin }: { initialPage: FeedbackPa
   }, [])
   useEffect(() => {
     void refresh()
-    void api<{ configured: boolean; replyEmail: string }>('/api/feedback/status')
-      .then(status => { setMailReady(status.configured); setReplyEmail(current => current || status.replyEmail) })
+    void api<{ configured: boolean }>('/api/feedback/status')
+      .then(status => { setMailReady(status.configured) })
       .catch(() => setMailReady(false))
   }, [refresh])
 
@@ -89,6 +91,7 @@ export function FeedbackPage({ initialPage, isAdmin }: { initialPage: FeedbackPa
     photos.forEach(photo => form.append('photos', photo))
     try {
       const result = await api<{ mailed: boolean; photosLost: boolean }>('/api/feedback', { method: 'POST', body: form })
+      saveReplyEmail(replyEmail)
       setTitle(''); setDescription(''); setDetail(''); setPhotos([])
       if (result.photosLost) toast('의견은 접수했지만 사진은 전달되지 않았습니다. 필요하면 개발 담당자에게 직접 보내 주세요.', 'info')
       else toast('의견을 접수했습니다. 처리되면 입력한 메일로 알려드립니다.')
@@ -115,7 +118,23 @@ export function FeedbackPage({ initialPage, isAdmin }: { initialPage: FeedbackPa
         <label className="field">세부 위치 (선택)<input value={detail} maxLength={120} onChange={event => setDetail(event.target.value)} placeholder="예: 12월 자동 편성 결과의 확인 항목 숫자"/></label>
         <label className="field">제목<input required minLength={3} maxLength={120} value={title} onChange={event => setTitle(event.target.value)} placeholder={category === 'bug' ? '예: 휴무일에 근무가 배정돼요' : '예: 주간 근무표에 직원 검색이 필요해요'}/></label>
         <label className="field">내용<textarea required minLength={10} maxLength={5000} rows={6} value={description} onChange={event => setDescription(event.target.value)} placeholder="무엇을 하다가 생긴 일인지, 어떻게 되길 기대했는지 적어 주세요."/><small>{description.length.toLocaleString()} / 5,000자</small></label>
-        <label className="field">답변받을 왕궁농협 메일<input required type="email" maxLength={254} autoComplete="email" value={replyEmail} onChange={event => setReplyEmail(event.target.value)} placeholder="name@nonghyup.com"/><small>처리 결과를 이 주소로 보냅니다.</small></label>
+        <label className="field">답변받을 왕궁농협 메일
+          <select value={customEmailMode ? customReplyOption : replyEmail} onChange={event => {
+            const value = event.target.value
+            if (value === customReplyOption) {
+              setCustomEmailMode(true)
+              if (isPresetReplyEmail(replyEmail)) setReplyEmail('')
+            } else {
+              setCustomEmailMode(false)
+              setReplyEmail(value)
+            }
+          }}>
+            {presetReplyEmails.map(address => <option key={address} value={address}>{address}</option>)}
+            <option value={customReplyOption}>직접 입력</option>
+          </select>
+          {customEmailMode && <input required type="email" maxLength={254} autoComplete="email" value={replyEmail} onChange={event => setReplyEmail(event.target.value)} placeholder="name@nonghyup.com"/>}
+          <small>처리 결과를 이 주소로 보냅니다.</small>
+        </label>
         <label className="field">사진 (선택 · 최대 3장, 장당 1MB)<input ref={photoInput} type="file" accept="image/png,image/jpeg,image/webp" multiple onChange={event => selectPhotos(event.currentTarget.files)}/></label>
         {photos.length > 0 && <ul className="list">{photos.map((photo, index) => <li key={`${photo.name}:${index}`}><span><b>{photo.name}</b><small>{(photo.size / 1024).toFixed(0)}KB</small></span><button type="button" className="link" onClick={() => setPhotos(current => current.filter((_, i) => i !== index))}>제거</button></li>)}</ul>}
         {error && <div className="alert alert-error" role="alert"><p>{error}</p></div>}

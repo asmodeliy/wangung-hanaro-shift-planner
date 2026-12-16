@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { expandPartTimeFixedShifts } from '../../shared/part-time.mjs'
 import { netWorkMinutes } from '../../shared/work-time.mjs'
 import db from '../postgres.js'
 import { requireAdmin } from '../lib/auth.js'
@@ -6,21 +7,37 @@ import { canWorkFullShift, monthDates, seoulDateKey, validDate, validateSchedule
 import { confirmationToken } from '../confirmation.js'
 import { nextMonth } from '../lib/dates.js'
 import { invalidateConfirmed, readSettings, shiftTimesForEmployee, updateSettings } from '../lib/settings.js'
-import { photoIssues, planningInput, readActualShifts, readDataJson, recordScheduleHistory, shiftWorkColumns, snapshotShiftSql, writeDataJson } from '../lib/schedule-store.js'
+import { holidaysFor, photoIssues, planningInput, readActualShifts, readDataJson, recordScheduleHistory, shiftWorkColumns, snapshotShiftSql, writeDataJson } from '../lib/schedule-store.js'
 
 export const router = Router()
 
 router.get('/api/shifts', async (req, res) => {
   const month = String(req.query.month ?? '')
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return res.status(400).json({ error: '월 형식은 YYYY-MM이어야 합니다.' })
-  const rows = await db.prepare(`SELECT s.employee_id AS employeeId, s.shift_date AS date, s.code, ${shiftWorkColumns}, e.name AS employeeName, e.employment_type AS employmentType, e.produce_qualified AS produceQualified, e.produce_backup AS produceBackup, CASE WHEN l.employee_id IS NULL THEN 0 ELSE 1 END AS locked
-    FROM shifts s JOIN employees e ON e.id = s.employee_id LEFT JOIN shift_locks l ON l.employee_id = s.employee_id AND l.shift_date = s.shift_date WHERE s.shift_date >= ? AND s.shift_date < ? ORDER BY s.shift_date, e.sort_order, e.id`)
-    .all(`${month}-01`, `${nextMonth(month)}-01`)
-  if (req.user.role === 'admin') return res.json(rows.map(row => ({ ...row, locked: Boolean(row.locked) })))
-  const settings = await readSettings()
-  res.json(rows.map(({ employmentType, produceQualified, produceBackup, locked, ...row }) => {
+  const [storedRows, partTimeRows, settings] = await Promise.all([
+    db.prepare(`SELECT s.employee_id AS employeeId, s.shift_date AS date, s.code, ${shiftWorkColumns}, e.name AS employeeName, e.employment_type AS employmentType, e.produce_qualified AS produceQualified, e.produce_backup AS produceBackup, CASE WHEN l.employee_id IS NULL THEN 0 ELSE 1 END AS locked
+      FROM shifts s JOIN employees e ON e.id = s.employee_id LEFT JOIN shift_locks l ON l.employee_id = s.employee_id AND l.shift_date = s.shift_date WHERE s.shift_date >= ? AND s.shift_date < ? ORDER BY s.shift_date, e.sort_order, e.id`)
+      .all(`${month}-01`, `${nextMonth(month)}-01`),
+    db.prepare(`SELECT id, name, employment_type AS employmentType, duty_type AS dutyType, produce_qualified AS produceQualified, produce_backup AS produceBackup, active, resigned_date AS resignedDate, work_rules
+      FROM employees WHERE duty_type = 'partTime' ORDER BY sort_order, id`).all(),
+    readSettings(),
+  ])
+  const partTimers = partTimeRows.map(({ work_rules, produceQualified, produceBackup, ...employee }) => ({
+    ...employee,
+    produceQualified: Boolean(produceQualified),
+    produceBackup: Boolean(produceBackup),
+    workRules: JSON.parse(work_rules),
+  }))
+  const rows = expandPartTimeFixedShifts({
+    employees: partTimers,
+    shifts: storedRows,
+    dates: monthDates(month),
+    holidays: holidaysFor(Number(month.slice(0, 4)), settings),
+  })
+  if (req.user.role === 'admin') return res.json(rows.map(row => ({ ...row, locked: Boolean(row.locked), fixed: Boolean(row.fixed) })))
+  res.json(rows.map(({ employmentType, produceQualified, produceBackup, locked, fixed, ...row }) => {
     const times = row.code === 'partTime' ? row : row.code === 'off' ? null : shiftTimesForEmployee(employmentType, row.code, settings, Boolean(produceQualified), Boolean(produceBackup), row.employeeId)
-    return { ...row, locked: Boolean(locked), start: times?.start ?? null, end: times?.end ?? null }
+    return { ...row, locked: Boolean(locked), fixed: Boolean(fixed), start: times?.start ?? null, end: times?.end ?? null }
   }))
 })
 router.get('/api/shifts/history', requireAdmin, async (req, res) => {

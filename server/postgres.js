@@ -100,6 +100,7 @@ export async function initializePostgres() {
     produce_qualified INTEGER NOT NULL DEFAULT 0,
     produce_backup INTEGER NOT NULL DEFAULT 0,
     active INTEGER NOT NULL DEFAULT 1,
+    resigned_date TEXT,
     notes TEXT NOT NULL DEFAULT '',
     sort_order INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -108,6 +109,7 @@ export async function initializePostgres() {
   await query("ALTER TABLE employees ADD COLUMN IF NOT EXISTS duty_type TEXT NOT NULL DEFAULT 'support'")
   await query('ALTER TABLE employees ADD COLUMN IF NOT EXISTS produce_qualified INTEGER NOT NULL DEFAULT 0')
   await query('ALTER TABLE employees ADD COLUMN IF NOT EXISTS produce_backup INTEGER NOT NULL DEFAULT 0')
+  await query('ALTER TABLE employees ADD COLUMN IF NOT EXISTS resigned_date TEXT')
   await query(`ALTER TABLE employees ADD COLUMN IF NOT EXISTS work_rules TEXT NOT NULL DEFAULT '{"allowedShifts":["open","close"],"offRules":[]}'`)
   await query(`CREATE TABLE IF NOT EXISTS shifts (
     employee_id BIGINT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,

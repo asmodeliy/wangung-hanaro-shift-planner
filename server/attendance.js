@@ -100,19 +100,51 @@ export function parseAttendanceWorkbook(buffer) {
     existing.rowCount++
     grouped.set(key, existing)
   }
-  const attendance = [...grouped.values()].map(record => ({
-    name: record.name,
-    normalizedName: record.normalizedName,
-    date: record.date,
-    checkIn: record.checkIns.sort()[0] ?? null,
-    checkOut: record.checkOuts.sort().at(-1) ?? null,
-    rowCount: record.rowCount,
-  })).sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name, 'ko'))
+  const attendance = [...grouped.values()].map(record => {
+    const checkIn = record.checkIns.sort()[0] ?? null
+    return {
+      name: record.name,
+      normalizedName: record.normalizedName,
+      date: record.date,
+      checkIn,
+      checkOut: latestCheckOut(record.checkOuts, checkIn),
+      rowCount: record.rowCount,
+    }
+  }).sort((a, b) => a.date.localeCompare(b.date) || a.name.localeCompare(b.name, 'ko'))
   const dates = attendance.map(record => record.date)
   return { sheetName, importedRows: records.length, attendance, from: dates[0], to: dates.at(-1) }
 }
 
 const minutesOfDay = time => time ? Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5)) : null
+const seoulDateFromValue = value => {
+  if (!value) return null
+  const parsed = value instanceof Date ? value : new Date(typeof value === 'string' && !value.includes('T') && !value.includes('+') ? `${value.replace(' ', 'T')}Z` : value)
+  if (!Number.isFinite(parsed.getTime())) return null
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(parsed)
+}
+const isInactiveEmployee = employee => employee?.active === 0 || employee?.active === false
+const isAfterResignation = (employee, date) => Boolean(employee?.resignedDate && date > employee.resignedDate)
+
+function checkoutMinute(actualEnd, actualStart, expectedStart = null) {
+  const out = minutesOfDay(actualEnd)
+  if (out === null) return null
+  const reference = minutesOfDay(actualStart) ?? minutesOfDay(expectedStart)
+  return reference !== null && out < reference ? out + 1440 : out
+}
+
+function latestCheckOut(times, checkIn, expectedStart = null) {
+  let latest = null
+  let latestMinute = -1
+  for (const time of times) {
+    if (!time) continue
+    const minute = checkoutMinute(time, checkIn, expectedStart)
+    if (minute !== null && minute >= latestMinute) {
+      latestMinute = minute
+      latest = time
+    }
+  }
+  return latest
+}
 
 export function selectAttendanceMonth(report, month) {
   if (!month) return report
@@ -154,12 +186,13 @@ export function compareAttendance({ report, employees, shifts, actualShifts = []
       continue
     }
     const employee = candidates[0]
+    if (isAfterResignation(employee, record.date)) continue
     const key = `${Number(employee.id)}:${record.date}`
     const existing = actualByCell.get(key)
     if (!existing) actualByCell.set(key, { ...record, employeeId: Number(employee.id) })
     else {
       existing.checkIn = [existing.checkIn, record.checkIn].filter(Boolean).sort()[0] ?? null
-      existing.checkOut = [existing.checkOut, record.checkOut].filter(Boolean).sort().at(-1) ?? null
+      existing.checkOut = latestCheckOut([existing.checkOut, record.checkOut], existing.checkIn)
     }
   }
   const rows = []
@@ -180,6 +213,8 @@ export function compareAttendance({ report, employees, shifts, actualShifts = []
     let earlyMinutes = 0
     let overtimeMinutes = 0
     let actualOvertimeMinutes = 0
+    let actualEndNextDay = checkoutMinute(actualEnd, actualStart, expectedStart)
+    actualEndNextDay = actualEndNextDay !== null && actualEndNextDay >= 1440
     if (!shift) {
       status.push('근무표 미편성')
       severity = 'warning'
@@ -190,7 +225,7 @@ export function compareAttendance({ report, employees, shifts, actualShifts = []
       const expectedStartMinute = minutesOfDay(expectedStart)
       const expectedEndMinute = minutesOfDay(expectedEnd)
       const inMinute = minutesOfDay(actualStart)
-      const outMinute = minutesOfDay(actualEnd)
+      const outMinute = checkoutMinute(actualEnd, actualStart, expectedStart)
       if (outMinute !== null && expectedEndMinute !== null && outMinute > expectedEndMinute) actualOvertimeMinutes = outMinute - expectedEndMinute
       overtimeMinutes = overtimeRoundMinutes > 0
         ? Math.floor(actualOvertimeMinutes / overtimeRoundMinutes) * overtimeRoundMinutes
@@ -230,6 +265,7 @@ export function compareAttendance({ report, employees, shifts, actualShifts = []
     rows.push({
       employeeId: employee?.id ?? null,
       employeeName: employee?.name ?? actual?.name ?? '이름 미확인',
+      employmentType: employee?.employmentType ?? null,
       date,
       scheduledCode,
       plannedCode: planned.get(key) ?? null,
@@ -238,6 +274,7 @@ export function compareAttendance({ report, employees, shifts, actualShifts = []
       expectedEnd,
       actualStart,
       actualEnd,
+      ...(actualEndNextDay ? { actualEndNextDay: true } : {}),
       status: status.join(' · '),
       severity,
       lateMinutes,
@@ -248,21 +285,36 @@ export function compareAttendance({ report, employees, shifts, actualShifts = []
       ...(scheduledCode === 'partTime' ? {
         breakMinutes: shift.breakMinutes,
         plannedWorkMinutes: netWorkMinutes(expectedStart, expectedEnd, shift.breakMinutes),
-        actualWorkMinutes: netWorkMinutes(actualStart, actualEnd, shift.breakMinutes),
+        actualWorkMinutes: netWorkMinutes(actualStart, actualEnd, shift.breakMinutes, { allowOvernight: true }),
       } : {}),
     })
+  }
+  const firstPunchByEmployee = new Map()
+  for (const actual of actualByCell.values()) {
+    const existing = firstPunchByEmployee.get(actual.employeeId)
+    if (!existing || actual.date < existing) firstPunchByEmployee.set(actual.employeeId, actual.date)
   }
   for (const shift of shifts) {
     const date = shift.date
     if (date < report.from || date > report.to) continue
     const employee = employeeById.get(Number(shift.employeeId))
     if (!employee) continue
+    if (isAfterResignation(employee, date)) continue
     const key = `${Number(employee.id)}:${date}`
+    const actual = actualByCell.get(key)
+    if (isInactiveEmployee(employee) && !employee.resignedDate && !actual) continue
+    if (shift.fixed && !actual) {
+      const createdDate = seoulDateFromValue(employee.createdAt)
+      const firstPunch = firstPunchByEmployee.get(Number(employee.id))
+      if (createdDate && date < createdDate && (!firstPunch || date < firstPunch)) continue
+    }
     seen.add(key)
-    addRow({ employee, date, shift, actual: actualByCell.get(key) })
+    addRow({ employee, date, shift, actual })
   }
   for (const [key, actual] of actualByCell) if (!seen.has(key)) {
-    addRow({ employee: employeeById.get(actual.employeeId), date: actual.date, actual })
+    const employee = employeeById.get(actual.employeeId)
+    if (isAfterResignation(employee, actual.date)) continue
+    addRow({ employee, date: actual.date, actual })
   }
   rows.sort((a, b) => a.date.localeCompare(b.date) || (a.employeeName.localeCompare(b.employeeName, 'ko')))
   const eligible = rows.filter(row => row.overtimeMinutes >= overtimeThresholdMinutes && row.overtimeMinutes > 0)
@@ -279,10 +331,12 @@ export function compareAttendance({ report, employees, shifts, actualShifts = []
   const overtime = eligible.map(row => ({
     employeeId: row.employeeId,
     employeeName: row.employeeName,
+    employmentType: row.employmentType ?? null,
     date: row.date,
     scheduledCode: row.scheduledCode,
     expectedEnd: row.expectedEnd,
     actualEnd: row.actualEnd,
+    ...(row.actualEndNextDay ? { actualEndNextDay: true } : {}),
     minutes: row.overtimeMinutes,
   }))
   return { from: report.from, to: report.to, importedRows: report.importedRows, graceMinutes, overtimeThresholdMinutes, overtimeRoundMinutes, counts, rows, overtime, unmatched, actualShifts: actualShifts.map(({ employeeId, date, code }) => ({ employeeId, date, code })) }

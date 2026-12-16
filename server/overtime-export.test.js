@@ -29,3 +29,16 @@ test('명령부는 직원과 월별로 실제 종료시각과 인정시간을 �
 test('잘못된 실제 종료시각을 거부한다', async () => {
   await assert.rejects(createOvertimeWorkbook({ from:'2026-10-01', to:'2026-10-31', overtime:[{employeeId:1, employeeName:'직원', date:'2026-10-15', actualEnd:'99:99', minutes:30}] }), /잘못된 값/)
 })
+
+test('익일 퇴근 시간외 근무는 엑셀에 익일 시각으로 표시한다', async () => {
+  const workbook = await createOvertimeWorkbook({
+    from: '2026-12-01',
+    to: '2026-12-31',
+    overtime: [{ employeeId: 1, employeeName: '김은주', date: '2026-12-14', expectedEnd: '20:00', actualEnd: '01:09', actualEndNextDay: true, minutes: 300 }],
+  })
+  const copy = new ExcelJS.Workbook(); await copy.xlsx.load(await workbook.xlsx.writeBuffer())
+  const sheet = copy.worksheets[0]
+  assert.equal(sheet.getCell('C7').value, '20:00')
+  assert.equal(sheet.getCell('I7').value, '익일 01:09')
+  assert.equal(sheet.getCell('J7').value, 5)
+})

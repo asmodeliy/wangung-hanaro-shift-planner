@@ -63,11 +63,11 @@ function PhotoImportPanel({ app }: { app: AppState }) {
 export function SchedulePage({ app }: { app: AppState }) {
   const {
     user, isAdmin, month, viewMode, changeViewMode, changeMonth, goToToday, loading, saving, generating, confirmed, confirmBusy, confirmReview, setConfirmReview,
-    hasLockedShifts, lockedShiftCount, restTarget, activeEmployees, workCount, requests, pendingCount, notices, actualShiftChanges,
+    hasLockedShifts, lockedShiftCount, restTarget, activeEmployees, workCount, scheduledWorkCount, requests, pendingCount, notices, actualShiftChanges,
   } = app
   const [dialog, setDialog] = useState<'export' | 'history' | 'reference' | null>(null)
   const busy = loading || generating
-  const blank = !loading && workCount === 0 && !hasLockedShifts
+  const blank = !loading && scheduledWorkCount === 0 && !hasLockedShifts
   const [marking, setMarking] = useState(false)
   const [picked, setPicked] = useState<Map<string, Mark>>(new Map())
   const [reports, setReports] = useState<{ status: string; title: string; marks: Mark[] }[]>([])

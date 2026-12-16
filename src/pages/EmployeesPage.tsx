@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { formatPartTimeSchedule } from '../../shared/part-time.mjs'
 import type { AppState } from '../hooks/useApp'
 import type { Employee } from '../types'
 import { employmentLabel, isActive } from '../lib/schedule'
@@ -31,12 +32,12 @@ export function EmployeesPage({ app }: { app: AppState }) {
             return <li key={employee.id} className={isActive(employee) ? '' : 'is-inactive'}>
               <span className="people-main">
                 <b>{employee.name}
-                  {!isActive(employee) && <small className="tag tag-off">퇴사</small>}
+                  {!isActive(employee) && <small className="tag tag-off">{employee.resignedDate ? `퇴사 · ${employee.resignedDate}` : '퇴사'}</small>}
                   {employee.produceQualified && <small className="tag tag-close">농산</small>}
                   {employee.produceBackup && <small className="tag tag-close">농산 대직</small>}
                   {employee.workRules?.fullShift && <small className="tag tag-full">종일 가능</small>}
                 </b>
-                <small>{employmentLabel(employee)} · {dutyLabel[employee.dutyType ?? 'functional']}{employee.notes && ` · ${employee.notes}`}</small>
+                <small>{employmentLabel(employee)} · {dutyLabel[employee.dutyType ?? 'functional']}{employee.dutyType === 'partTime' && employee.workRules?.partTimeSchedule ? ` · ${formatPartTimeSchedule(employee.workRules.partTimeSchedule)}` : ''}{employee.notes && ` · ${employee.notes}`}</small>
               </span>
               <span className={`account ${account ? 'is-ready' : ''}`}><i aria-hidden="true"/>{account ? account.username : '계정 없음'}</span>
               <span className="people-actions">

@@ -122,7 +122,8 @@
 .mark-reasons { display: flex; flex-wrap: wrap; gap: 6px; }
 .mark-reasons button { min-height: 28px; padding: 0 10px; border: 1px solid var(--rule-strong); border-radius: var(--r-2); background: var(--paper); font-size: 12.5px; }
 .mark-reasons button[aria-pressed='true'] { border-color: var(--ink); background: var(--ink); color: var(--paper); }
-.mark-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 220px) auto; gap: 6px; }
+.mark-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 220px) auto; gap: 6px; align-items: start; }
+.mark-email { display: grid; gap: 6px; }
 .mark-error { color: var(--danger); font-size: 12.5px; }
 
 /* 매장 당번 */

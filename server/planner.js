@@ -1,4 +1,5 @@
 import GLPK from 'glpk.js/node'
+import { netWorkMinutes } from '../shared/work-time.mjs'
 
 export const codes = ['open', 'close', 'full', 'off']
 export const defaultRules = { allowedShifts: ['open', 'close'], offRules: [] }
@@ -59,6 +60,28 @@ function staffingCategory(employee) {
   if (employee.dutyType === 'other') return null
   return employee.employmentType
 }
+function normalizePartTimeSchedule(schedule) {
+  if (schedule == null) return null
+  if (typeof schedule !== 'object') throw new Error('파트타이머 고정 근무시간 형식을 확인해 주세요.')
+  const { start, end, breakMinutes, weekdays, excludeHolidays = true } = schedule
+  if (netWorkMinutes(start, end, breakMinutes) === null) {
+    throw new Error('파트타이머 고정 근무시간의 시작·종료 시각과 휴게시간(분)을 확인해 주세요.')
+  }
+  if (!Array.isArray(weekdays) || !weekdays.length || weekdays.some(day => !Number.isInteger(day) || day < 0 || day > 6)) {
+    throw new Error('파트타이머 근무 요일을 하나 이상 선택해 주세요.')
+  }
+  if (typeof excludeHolidays !== 'boolean') {
+    throw new Error('공휴일 제외 설정을 확인해 주세요.')
+  }
+  return {
+    start,
+    end,
+    breakMinutes,
+    weekdays: [...new Set(weekdays)].sort((a, b) => a - b),
+    excludeHolidays,
+  }
+}
+
 export function normalizeRules(value = defaultRules) {
   const allowedShifts = value.allowedShifts
   const offRules = value.offRules ?? []
@@ -71,7 +94,13 @@ export function normalizeRules(value = defaultRules) {
     occurrencesByWeekday.set(rule.weekday, occurrences)
   }
   const canWorkFull = value.fullShift === true && ['open', 'close'].every(code => allowedShifts.includes(code))
-  return { ...(canWorkFull ? { fullShift: true } : {}), allowedShifts: [...new Set(allowedShifts)], offRules: [...occurrencesByWeekday].sort(([a], [b]) => a - b).map(([weekday, occurrences]) => ({ weekday, occurrences: [...occurrences].sort((a, b) => a - b) })) }
+  const partTimeSchedule = normalizePartTimeSchedule(value.partTimeSchedule)
+  return {
+    ...(canWorkFull ? { fullShift: true } : {}),
+    allowedShifts: [...new Set(allowedShifts)],
+    offRules: [...occurrencesByWeekday].sort(([a], [b]) => a - b).map(([weekday, occurrences]) => ({ weekday, occurrences: [...occurrences].sort((a, b) => a - b) })),
+    ...(partTimeSchedule ? { partTimeSchedule } : {}),
+  }
 }
 // Employees cleared for full shifts are exempt from the weekend-regular limits.
 export function canWorkFullShift(employee) {

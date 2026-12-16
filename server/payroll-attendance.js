@@ -21,8 +21,11 @@ export const saveAttendanceReport = db.transaction(async (fileName, result, sour
 })
 
 export function readPayrollAttendance(from, to, employmentType) {
+  const byType = employmentType && employmentType !== 'all' ? ' AND e.employment_type = ?' : ''
+  const params = byType ? [from, to, employmentType] : [from, to]
   return db.prepare(`SELECT p.employee_id AS employeeId, p.shift_date AS date, p.check_in AS checkIn, p.check_out AS checkOut
     FROM attendance_punches p JOIN employees e ON e.id = p.employee_id
-    WHERE p.shift_date BETWEEN ? AND ? AND e.employment_type = ?
-    ORDER BY p.shift_date, p.employee_id`).all(from, to, employmentType)
+    WHERE p.shift_date BETWEEN ? AND ?${byType}
+      AND (e.resigned_date IS NULL OR p.shift_date <= e.resigned_date)
+    ORDER BY p.shift_date, p.employee_id`).all(...params)
 }
