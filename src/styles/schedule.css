@@ -91,6 +91,7 @@
 .chip-open { background: var(--open-bg); color: var(--open-ink); }
 .chip-close { background: var(--close-bg); color: var(--close-ink); }
 .chip-full { background: var(--full-bg); color: var(--full-ink); }
+.chip-partTime, .tag-partTime { background: var(--accent-wash); color: var(--accent-strong); }
 .chip-off { color: var(--ink-3); font-weight: 450; }
 .chip-empty { color: var(--rule-strong); font-weight: 400; }
 .chip.has-request { box-shadow: inset 0 0 0 1.5px var(--warn-rule); }

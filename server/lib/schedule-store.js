@@ -6,7 +6,8 @@ import { readSettings } from './settings.js'
 
 const historyLimitPerMonth = 200
 function snapshotRange(month) { return [`${month}-01`, `${nextMonth(month)}-01`] }
-export const snapshotShiftSql = 'SELECT employee_id AS employeeId, shift_date AS date, code FROM shifts WHERE shift_date >= ? AND shift_date < ? ORDER BY shift_date, employee_id'
+export const shiftWorkColumns = 'work_start AS start, work_end AS end, break_minutes AS breakMinutes'
+export const snapshotShiftSql = `SELECT employee_id AS employeeId, shift_date AS date, code, ${shiftWorkColumns} FROM shifts WHERE shift_date >= ? AND shift_date < ? ORDER BY shift_date, employee_id`
 const snapshotLockSql = 'SELECT employee_id AS employeeId, shift_date AS date, code FROM shift_locks WHERE shift_date >= ? AND shift_date < ? ORDER BY shift_date, employee_id'
 async function captureScheduleSnapshot(month) {
   const [from, until] = snapshotRange(month)
@@ -37,10 +38,11 @@ export async function planningInput(month) {
   const previousMonth = `${previousMonthDate.getUTCFullYear()}-${String(previousMonthDate.getUTCMonth() + 1).padStart(2, '0')}`
   const shifts = await db.prepare(`SELECT s.employee_id AS employeeId, s.shift_date AS date, s.code,
     CASE WHEN l.employee_id IS NULL THEN 0 ELSE 1 END AS locked
-    FROM shifts s LEFT JOIN shift_locks l ON l.employee_id = s.employee_id AND l.shift_date = s.shift_date
-    WHERE s.shift_date >= ? AND s.shift_date <= ?`).all(`${previousMonth}-01`, weekDates(dates.at(-1))[6])
+    FROM shifts s JOIN employees e ON e.id = s.employee_id AND e.active = 1 AND e.duty_type <> 'partTime'
+    LEFT JOIN shift_locks l ON l.employee_id = s.employee_id AND l.shift_date = s.shift_date
+    WHERE s.code <> 'partTime' AND s.shift_date >= ? AND s.shift_date <= ?`).all(`${previousMonth}-01`, weekDates(dates.at(-1))[6])
   const settings = await readSettings()
-  return { month, employees: await activeEmployees(), settings, holidays: holidaysFor(Number(month.slice(0, 4)), settings), adjacentHolidays: holidaysFor(previousMonthDate.getUTCFullYear(), settings).filter(item => item.date.startsWith(`${previousMonth}-`)), existingShifts: shifts.filter(s => s.date.startsWith(month)), adjacentShifts: shifts.filter(s => !s.date.startsWith(month)), requests: await db.prepare("SELECT employee_id AS employeeId, request_date AS date, status FROM requests WHERE request_date >= ? AND request_date < ? AND status != 'rejected'").all(`${month}-01`, `${nextMonth(month)}-01`) }
+  return { month, employees: (await activeEmployees()).filter(employee => employee.dutyType !== 'partTime'), settings, holidays: holidaysFor(Number(month.slice(0, 4)), settings), adjacentHolidays: holidaysFor(previousMonthDate.getUTCFullYear(), settings).filter(item => item.date.startsWith(`${previousMonth}-`)), existingShifts: shifts.filter(s => s.date.startsWith(month)), adjacentShifts: shifts.filter(s => !s.date.startsWith(month)), requests: await db.prepare("SELECT employee_id AS employeeId, request_date AS date, status FROM requests WHERE request_date >= ? AND request_date < ? AND status != 'rejected'").all(`${month}-01`, `${nextMonth(month)}-01`) }
 }
 export async function readDataJson(name) {
   const row = await db.prepare('SELECT setting_value FROM app_settings WHERE setting_key = ?').get(`file:${name}`)

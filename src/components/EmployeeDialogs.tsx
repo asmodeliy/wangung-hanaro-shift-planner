@@ -50,7 +50,11 @@ export function EmployeeDialog({ employee, onClose, onSaved }: { employee: Emplo
     <label className="field">직원명<input autoFocus required maxLength={50} value={name} onChange={event => setName(event.target.value)} placeholder="이름 입력"/></label>
     <div className="field-row">
       <label className="field">채용 구분<select value={employmentType} onChange={event => setEmploymentType(event.target.value as typeof employmentType)}><option value="정규직">정규직</option><option value="계약직">계약직</option></select><small>고용 형태와 근무시간에 적용</small></label>
-      <label className="field">담당 직무<select value={dutyType} onChange={event => setDutyType(event.target.value as DutyType)}><option value="functional">일반직 업무</option><option value="support">계약직 업무</option><option value="other">기타</option></select><small>직무별 최소 인원 계산에 적용</small></label>
+      <label className="field">담당 직무<select value={dutyType} onChange={event => {
+        const duty = event.target.value as DutyType
+        setDutyType(duty)
+        if (duty === 'partTime') setEmploymentType('계약직')
+      }}><option value="functional">일반직 업무</option><option value="support">계약직 업무</option><option value="other">기타</option><option value="partTime">파트타이머</option></select><small>{dutyType === 'partTime' ? '근무표에서 날짜별 시작·종료·휴게시간 입력' : '직무별 최소 인원 계산에 적용'}</small></label>
     </div>
     <div className="field-row">
       <label className="field">농산 담당<select value={produce} onChange={event => setProduce(event.target.value as typeof produce)}><option value="none">해당 없음</option><option value="main">농산 담당 직원</option><option value="backup">농산 대직자</option></select><small>대직자는 담당자 대신 오픈</small></label>

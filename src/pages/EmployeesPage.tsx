@@ -6,7 +6,7 @@ import { Icon } from '../components/Icon'
 import { PageHead } from '../components/PageHead'
 import { AccountDialog, EmployeeDialog } from '../components/EmployeeDialogs'
 
-const dutyLabel = { functional: '일반직 업무', support: '계약직 업무', other: '기타 업무' } as const
+const dutyLabel = { functional: '일반직 업무', support: '계약직 업무', other: '기타 업무', partTime: '파트타이머' } as const
 
 export function EmployeesPage({ app }: { app: AppState }) {
   const { employees, activeEmployees, accounts, load, loading } = app

@@ -870,6 +870,14 @@ export async function generateSchedule(input) {
     }
     lp.objective.vars.push({ name: 'extra_rest_max', coef: 1_000_000 }, { name: 'extra_rest_min', coef: -1_000_000 })
   }
+  // A sum of absolute deviations alone can hide a large shortfall for one
+  // employee. Also price the worst deviation over the two-month window.
+  if (weekendFairnessSlacks.length) {
+    const peak = 'max_holiday_rest_deviation'
+    lp.bounds.push({ name: peak, type: glpk.GLP_LO, lb: 0, ub: 0 })
+    for (const deviation of weekendFairnessSlacks) up([deviation, { name: peak, coef: -1 }], 0)
+    lp.objective.vars.push({ name: peak, coef: 80 * rules.weekendRestFairnessWeight * priorityFactor(rules, 'weekendRestFairness') })
+  }
   for (const item of dailyShiftImbalanceSlacks) if (rules.openCloseBalanceWeight > 0) lp.objective.vars.push({ ...item, coef: 20_000 * rules.openCloseBalanceWeight * priorityFactor(rules, 'openCloseBalance') })
   for (const item of regularShiftImbalanceSlacks) if (rules.openCloseBalanceWeight > 0) lp.objective.vars.push({ ...item, coef: 20_000 * rules.openCloseBalanceWeight * priorityFactor(rules, 'openCloseBalance') })
   for (const date of input.prioritizeRegularCoverageDates ?? []) {

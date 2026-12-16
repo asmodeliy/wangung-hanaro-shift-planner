@@ -107,12 +107,13 @@ export function useScheduleData(user: User | null) {
   const weekRangeLabel = shownDays.length ? `${shownDays[0]}일 – ${shownDays.at(-1)}일` : ''
 
   const activeEmployees = useMemo(() => employees.filter(isActive), [employees])
+  const requestMap = useMemo(() => new Map(requests.filter(item => item.status !== 'rejected').map(item => [`${item.employeeId}:${item.date}`, item])), [requests])
   const shiftMap = useMemo(() => new Map(shifts.map(shift => [`${shift.employeeId}:${shift.date}`, shift])), [shifts])
   const holidayMap = useMemo(() => new Map(holidays.map(holiday => [holiday.date, holiday.name])), [holidays])
 
   return {
     month, weekIndex, setWeekIndex, weekCount, weekDates, weekRangeLabel, monthSlots, dayCount, calendarLead, viewMode, changeViewMode, changeMonth, goToToday,
-    employees, activeEmployees, shifts, setShifts, shiftMap, requests, settings, setSettings, holidays, holidayMap, accounts, validation, photoImport, referenceAvailable,
+    employees, activeEmployees, shifts, setShifts, shiftMap, requests, requestMap, settings, setSettings, holidays, holidayMap, accounts, validation, photoImport, referenceAvailable,
     loading: Boolean(user) && loadedKey !== viewKey, load, refreshValidation,
   }
 }

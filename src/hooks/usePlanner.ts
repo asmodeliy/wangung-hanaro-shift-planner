@@ -14,6 +14,7 @@ const signature = (option: ScheduleOption) => option.shifts.map(shift => `${shif
 /** 근무표를 바꾸는 동작: 칸 수정, 고정, 자동 편성, 확정, 초기화. */
 export function usePlanner(data: ScheduleData) {
   const { month, shifts, setShifts, employees, shiftMap, settings, setSettings, load, refreshValidation } = data
+  const [partTimeEdit, setPartTimeEdit] = useState<{ employeeId: number; date: string } | null>(null)
   const [savingCount, setSavingCount] = useState(0)
   const [generating, setGenerating] = useState(false)
   const [applying, setApplying] = useState(false)
@@ -75,6 +76,20 @@ export function usePlanner(data: ScheduleData) {
     return eligible ? 'full' : 'off'
   }
 
+  const editShift = (employeeId: number, date: string) => {
+    const employee = employees.find(item => item.id === employeeId)
+    if (employee?.dutyType === 'partTime') setPartTimeEdit({ employeeId, date })
+    else void saveShift(employeeId, date, cycleShift(employeeId, date))
+  }
+  const savePartTime = async (cell: { employeeId: number; date: string }, code: 'partTime' | 'off' | '', times?: { start: string; end: string; breakMinutes: number }) => {
+    if (confirmed && !await askConfirm({ title: '확정된 근무표를 수정할까요?', message: '수정하면 이 달의 확정이 해제됩니다.', confirmLabel: '수정하기' })) return false
+    await api('/api/shifts', { method: 'PUT', body: JSON.stringify({ ...cell, code, ...times }) })
+    await load()
+    setPartTimeEdit(null)
+    toast('파트타임 근무를 저장했습니다.')
+    return true
+  }
+
   const toggleCellLock = async (shift: Shift) => {
     try {
       const result = await api<{ locked: boolean }>('/api/shifts/lock-cell', { method: 'POST', body: JSON.stringify({ employeeId: shift.employeeId, date: shift.date, locked: !shift.locked }) })
@@ -92,8 +107,8 @@ export function usePlanner(data: ScheduleData) {
   }
 
   const resetMonth = async () => {
-    const count = shifts.filter(shift => shift.date.startsWith(selectedMonth) && !isLockedDate(shift.date, settings)).length
-    const ok = await askConfirm({ title: `${monthLabel(month)} 근무표를 초기화할까요?`, message: `이후 날짜의 근무 ${count}건을 지웁니다. 지난 날짜는 유지되며, 초기화 전 상태는 변경 이력에서 되돌릴 수 있습니다.`, confirmLabel: '초기화', tone: 'danger' })
+    const count = shifts.filter(shift => shift.date.startsWith(selectedMonth) && shift.date > getTodayKey() && !shift.locked).length
+    const ok = await askConfirm({ title: `${monthLabel(month)} 근무표를 초기화할까요?`, message: `내일부터 고정되지 않은 근무 ${count}건을 지웁니다. 오늘까지의 근무는 유지되며, 초기화 전 상태는 변경 이력에서 되돌릴 수 있습니다.`, confirmLabel: '초기화', tone: 'danger' })
     if (!ok) return
     try {
       const result = await api<{ deleted: number }>('/api/shifts/reset', { method: 'POST', body: JSON.stringify({ month: selectedMonth }) })
@@ -214,6 +229,6 @@ export function usePlanner(data: ScheduleData) {
 
   return {
     saving: savingCount > 0, generating, applying, scheduleOptions, setScheduleOptions, confirmed, confirmReview, setConfirmReview, confirmBusy, lockedShiftCount, hasLockedShifts,
-    saveShift, cycleShift, toggleCellLock, lockExistingShifts, resetMonth, saveStoreDuty, assignStoreDuties, generate, findMoreOptions, applyScheduleOption, confirmSchedule,
+    saveShift, cycleShift, editShift, partTimeEdit, setPartTimeEdit, savePartTime, toggleCellLock, lockExistingShifts, resetMonth, saveStoreDuty, assignStoreDuties, generate, findMoreOptions, applyScheduleOption, confirmSchedule,
   }
 }

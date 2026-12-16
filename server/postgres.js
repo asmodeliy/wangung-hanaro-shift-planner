@@ -83,7 +83,7 @@ const database = {
     await query('SELECT pg_advisory_xact_lock(hashtext($1))', [name])
   },
   async backup(_label) {
-    const tables = ['employees', 'shifts', 'shift_locks', 'locked_months', 'requests', 'app_settings', 'users', 'schedule_history', 'attendance_reports', 'attendance_actual_shifts']
+    const tables = ['employees', 'shifts', 'shift_locks', 'locked_months', 'requests', 'app_settings', 'users', 'schedule_history', 'attendance_reports', 'attendance_punches', 'attendance_actual_shifts']
     const snapshot = {}
     for (const table of tables) snapshot[table] = (await query(`SELECT * FROM ${table}`)).rows
     const created = await query('INSERT INTO app_backups (snapshot) VALUES ($1::jsonb) RETURNING id, created_at', [JSON.stringify(snapshot)])
@@ -116,6 +116,8 @@ export async function initializePostgres() {
     updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY(employee_id, shift_date)
   )`)
+  await query(`ALTER TABLE shifts ADD COLUMN IF NOT EXISTS work_start TEXT,
+    ADD COLUMN IF NOT EXISTS work_end TEXT, ADD COLUMN IF NOT EXISTS break_minutes INTEGER`)
   await query(`CREATE TABLE IF NOT EXISTS shift_locks (
     employee_id BIGINT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
     shift_date TEXT NOT NULL,
@@ -163,6 +165,28 @@ export async function initializePostgres() {
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
   )`)
   await query('CREATE INDEX IF NOT EXISTS attendance_reports_created_at_idx ON attendance_reports (created_at DESC, id DESC)')
+  await query(`CREATE TABLE IF NOT EXISTS attendance_punches (
+    employee_id BIGINT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+    shift_date TEXT NOT NULL,
+    check_in TEXT,
+    check_out TEXT,
+    source_id BIGINT NOT NULL,
+    PRIMARY KEY (shift_date, employee_id)
+  )`)
+  // Backfill only once, atomically with the marker. Historical comparisons did
+  // not record their source upload ID, so prefer original uploads when available.
+  await query(`WITH migration AS (
+    INSERT INTO app_settings (setting_key, setting_value) VALUES ('migration:attendance-punches', 'done')
+    ON CONFLICT DO NOTHING RETURNING setting_key
+  )
+  INSERT INTO attendance_punches (employee_id, shift_date, check_in, check_out, source_id)
+  SELECT DISTINCT ON (e.id, item->>'date') e.id, item->>'date', item->>'actualStart', item->>'actualEnd', r.id
+  FROM migration CROSS JOIN attendance_reports r
+  CROSS JOIN LATERAL jsonb_array_elements(r.result_json::jsonb->'rows') AS entries(item)
+  JOIN employees e ON e.id::text = item->>'employeeId'
+  WHERE item->>'date' IS NOT NULL AND COALESCE(item->>'actualStart', item->>'actualEnd') IS NOT NULL
+  ORDER BY e.id, item->>'date', (r.file_name ~ ' · (재비교|실근무 반영)$'), r.id DESC
+  ON CONFLICT DO NOTHING`)
   await query(`CREATE TABLE IF NOT EXISTS attendance_actual_shifts (
     shift_date TEXT NOT NULL,
     employee_id BIGINT NOT NULL REFERENCES employees(id) ON DELETE CASCADE,

@@ -11,7 +11,7 @@ export function trackRevision(req, res, next) {
     && !pathname.startsWith('/api/auth/')
     && !pathname.startsWith('/api/users')
     && pathname !== '/api/shifts/options'
-    && pathname !== '/api/attendance/compare'
+    && !['compare', 'payroll-overtime', 'overtime-sheet', 'overtime-hwpx'].some(action => pathname === `/api/attendance/${action}`)
     && !pathname.startsWith('/api/feedback')
   if (mutating) {
     let revisionSaved = false

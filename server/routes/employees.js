@@ -11,7 +11,7 @@ export const router = Router()
 router.get('/api/employees', async (req, res) => {
   const rows = req.user.role === 'admin'
     ? (await db.prepare('SELECT id, name, employment_type AS employmentType, duty_type AS dutyType, produce_qualified AS produceQualified, produce_backup AS produceBackup, active, notes, work_rules FROM employees ORDER BY sort_order, id').all()).map(({ work_rules, produceQualified, produceBackup, ...employee }) => ({ ...employee, produceQualified: Boolean(produceQualified), produceBackup: Boolean(produceBackup), workRules: JSON.parse(work_rules) }))
-    : await db.prepare('SELECT id, name, active FROM employees ORDER BY sort_order, id').all()
+    : await db.prepare('SELECT id, name, active, duty_type AS dutyType FROM employees ORDER BY sort_order, id').all()
   res.json(rows)
 })
 router.post('/api/employees', requireAdmin, async (req, res) => {
@@ -24,7 +24,7 @@ router.post('/api/employees', requireAdmin, async (req, res) => {
   const { active = true, notes = '', workRules = defaultRules } = body
   if (!name) return res.status(400).json({ error: '직원명을 입력해 주세요.' })
   if (!['정규직', '계약직'].includes(employmentType)) return res.status(400).json({ error: '직원 정보를 확인해 주세요.' })
-  if (!['functional', 'support', 'other'].includes(dutyType) || typeof produceQualified !== 'boolean' || typeof produceBackup !== 'boolean' || (produceQualified && produceBackup)) return res.status(400).json({ error: '운영 직무와 농산 담당 여부를 확인해 주세요.' })
+  if (!['functional', 'support', 'other', 'partTime'].includes(dutyType) || typeof produceQualified !== 'boolean' || typeof produceBackup !== 'boolean' || (produceQualified && produceBackup)) return res.status(400).json({ error: '운영 직무와 농산 담당 여부를 확인해 주세요.' })
   let rules
   try { rules = normalizeRules(workRules) } catch (error) { return res.status(400).json({ error: error.message }) }
   const result = await db.prepare(`INSERT INTO employees (name, employment_type, duty_type, produce_qualified, produce_backup, active, notes, work_rules, sort_order)
@@ -41,7 +41,7 @@ router.put('/api/employees/:id', requireAdmin, async (req, res) => {
   const dutyType = req.body.dutyType ?? existing.duty_type ?? (employmentType === '정규직' ? 'functional' : 'support')
   const produceQualified = req.body.produceQualified ?? Boolean(existing.produce_qualified)
   const produceBackup = req.body.produceBackup ?? Boolean(existing.produce_backup)
-  if (!['functional', 'support', 'other'].includes(dutyType) || typeof produceQualified !== 'boolean' || typeof produceBackup !== 'boolean' || (produceQualified && produceBackup)) return res.status(400).json({ error: '운영 직무와 농산 담당 여부를 확인해 주세요.' })
+  if (!['functional', 'support', 'other', 'partTime'].includes(dutyType) || typeof produceQualified !== 'boolean' || typeof produceBackup !== 'boolean' || (produceQualified && produceBackup)) return res.status(400).json({ error: '운영 직무와 농산 담당 여부를 확인해 주세요.' })
   let rules
   try { rules = normalizeRules(req.body.workRules ?? JSON.parse(existing.work_rules)) } catch (error) { return res.status(400).json({ error: error.message }) }
   const result = await db.prepare('UPDATE employees SET name = ?, employment_type = ?, duty_type = ?, produce_qualified = ?, produce_backup = ?, active = ?, notes = ?, work_rules = ? WHERE id = ?').run(String(name).trim(), employmentType, dutyType, produceQualified ? 1 : 0, produceBackup ? 1 : 0, active ? 1 : 0, String(notes ?? '').trim(), JSON.stringify(rules), id)
@@ -55,7 +55,7 @@ router.delete('/api/employees/:id', requireAdmin, async (req, res) => {
     await db.lock('schedule')
     if (!id || !await db.prepare('SELECT 1 FROM employees WHERE id = ?').get(id)) return [404, '직원을 찾을 수 없습니다.']
     // 지난 근무 기록은 보존 대상이다. 삭제하면 함께 사라지므로 퇴사 처리로 안내한다.
-    const worked = await db.prepare('SELECT 1 FROM shifts WHERE employee_id = ? AND shift_date < ? UNION ALL SELECT 1 FROM attendance_actual_shifts WHERE employee_id = ? LIMIT 1').get(id, seoulDateKey(), id)
+    const worked = await db.prepare('SELECT 1 FROM shifts WHERE employee_id = ? AND shift_date < ? UNION ALL SELECT 1 FROM attendance_actual_shifts WHERE employee_id = ? UNION ALL SELECT 1 FROM attendance_punches WHERE employee_id = ? LIMIT 1').get(id, seoulDateKey(), id, id)
     if (worked) return [409, '지난 근무 기록이 있는 직원은 삭제할 수 없습니다. 직원 수정에서 ‘재직 중’을 끄면 기록을 보존한 채 편성에서 제외됩니다.']
     await db.prepare('DELETE FROM employees WHERE id = ?').run(id)
     await updateSettings(settings => {

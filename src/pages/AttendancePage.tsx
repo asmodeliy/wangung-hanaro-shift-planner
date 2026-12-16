@@ -1,20 +1,27 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, messageOf, request } from '../lib/api'
 import { askConfirm, toast } from '../lib/ui'
+import { PayrollOvertime } from '../components/PayrollOvertime'
+import { formatWorkMinutes } from '../../shared/work-time.mjs'
+import type { ShiftCode } from '../types'
 import { PageHead } from '../components/PageHead'
 
 type AttendanceRow = {
   employeeId: number | null
   employeeName: string
   date: string
-  scheduledCode: 'open' | 'close' | 'full' | 'off' | null
-  plannedCode?: 'open' | 'close' | 'full' | 'off' | null
+  scheduledCode: ShiftCode | null
+  plannedCode?: ShiftCode | null
   actualShiftEdited?: boolean
   expectedStart: string | null
   expectedEnd: string | null
   actualStart: string | null
   actualEnd: string | null
   actualOvertimeMinutes?: number
+  partTimeEmployee?: boolean
+  breakMinutes?: number
+  plannedWorkMinutes?: number | null
+  actualWorkMinutes?: number | null
   status: string
   overtimeMinutes: number
   severity: 'ok' | 'info' | 'warning' | 'critical'
@@ -38,7 +45,7 @@ type AttendanceResult = {
   unmatched: { name: string; date: string; checkIn: string | null; checkOut: string | null; reason: string }[]
 }
 
-const shiftNames: Record<NonNullable<AttendanceRow['scheduledCode']>, string> = { open: '오픈', close: '마감', full: '종일', off: '휴무' }
+const shiftNames: Record<NonNullable<AttendanceRow['scheduledCode']>, string> = { open: '오픈', close: '마감', full: '종일', off: '휴무', partTime: '파트타임' }
 const dateLabel = (date: string) => new Date(`${date}T12:00:00`).toLocaleDateString('ko-KR', { month: 'long', day: 'numeric', weekday: 'short' })
 const pendingUploadKey = 'pending'
 
@@ -134,6 +141,7 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
     return { ...result, from, to, rows, overtime, unmatched, counts }
   }, [result, resultMonth])
   useEffect(() => { setResultMonth('all'); setDateFilter('all'); setActualDraft(result?.actualShifts ?? []) }, [result])
+  const actualByCell = useMemo(() => new Map(actualDraft.map(item => [`${item.employeeId}:${item.date}`, item.code])), [actualDraft])
   const sortActual = (items: ActualShift[]) => [...items].sort((a, b) => a.date.localeCompare(b.date) || a.employeeId - b.employeeId)
   const hasUnsavedActual = JSON.stringify(sortActual(actualDraft)) !== JSON.stringify(sortActual(result?.actualShifts ?? []))
   useEffect(() => {
@@ -167,10 +175,10 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
     if (mine !== reportTicket.current) return
     setReports(savedReports)
     const targetId = id ? String(id) : String(savedReports[0]?.id ?? '')
-    setSelectedReportId(targetId)
-    if (!targetId) { setResult(null); return }
+    if (!targetId) { setSelectedReportId(''); setResult(null); return }
     const saved = await api<{ result: AttendanceResult }>(`/api/attendance/reports/${targetId}`)
     if (mine !== reportTicket.current) return
+    setSelectedReportId(targetId)
     setResult(saved.result)
     if (saved.result.graceMinutes !== undefined) setGraceMinutes(saved.result.graceMinutes)
     if (saved.result.overtimeThresholdMinutes !== undefined) setOvertimeThresholdMinutes(saved.result.overtimeThresholdMinutes)
@@ -179,19 +187,22 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
   }
   const openReport = async (id: string) => {
     if (hasUnsavedActual && !await askConfirm({ title: '저장하지 않은 실근무 수정이 있습니다', message: '다른 이력을 열면 수정한 내용이 사라집니다.', confirmLabel: '다른 이력 열기', tone: 'danger' })) return
-    setSelectedReportId(id)
+    setLoadingSaved(true)
     setError('')
-    await loadSavedReport(id).catch(cause => setError(messageOf(cause, '근태 이력을 불러오지 못했습니다.')))
+    try { await loadSavedReport(id) }
+    catch (cause) { setError(messageOf(cause, '근태 이력을 불러오지 못했습니다.')) }
+    finally { setLoadingSaved(false) }
   }
 
   const recompareSavedReport = async (actualShifts?: ActualShift[]) => {
-    if (!selectedReportId || recompareBusy) return
+    if (!selectedReportId || recompareBusy || busy || loadingSaved) return
     setRecompareBusy(true)
     setError('')
     try {
       const comparison = await api<AttendanceResult>(`/api/attendance/reports/${selectedReportId}/recompare`, {
         method: 'POST', body: JSON.stringify({ graceMinutes, overtimeThresholdMinutes, overtimeRoundMinutes, ...(actualShifts ? { actualShifts } : {}) }),
       })
+      setSelectedReportId(String(comparison.reportId))
       setResult(comparison)
       await loadSavedReport(comparison.reportId)
       toast(actualShifts ? '실제 근무를 저장하고 다시 계산했습니다.' : '현재 근무표로 다시 비교했습니다.')
@@ -217,7 +228,12 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
         if (!latestId) return
         setSelectedReportId(String(latestId))
         const saved = await api<{ result: AttendanceResult }>(`/api/attendance/reports/${latestId}`)
-        if (active) setResult(saved.result)
+        if (active) {
+          setResult(saved.result)
+          setGraceMinutes(saved.result.graceMinutes ?? 5)
+          setOvertimeThresholdMinutes(saved.result.overtimeThresholdMinutes ?? 30)
+          setOvertimeRoundMinutes(saved.result.overtimeRoundMinutes ?? 30)
+        }
       })
       .catch(cause => { if (active) setError(cause instanceof Error ? cause.message : '저장된 근태 이력을 불러오지 못했습니다.') })
       .finally(() => { if (active) setLoadingSaved(false) })
@@ -242,7 +258,7 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
   }
 
   const compare = async () => {
-    if (!file || busy) return
+    if (!file || busy || recompareBusy || loadingSaved) return
     setBusy(true)
     setError('')
     try {
@@ -251,6 +267,7 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
         headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) },
         body: file,
       })
+      setSelectedReportId(String(comparison.reportId))
       setResult(comparison)
       setDateFilter('all')
       await storePendingUpload(null).catch(() => { /* 비교는 끝났으므로 임시 파일 정리 실패는 무시한다. */ })
@@ -292,10 +309,10 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
     <PageHead title="근태 모니터링" description="지문 근태 파일을 근무표와 비교해 확인할 항목을 찾습니다."/>
 
     <section className="panel pad attendance-upload">
-      <div className="section-head"><div><h2>근태 파일 비교</h2><p className="muted small">구형 엑셀 .xls와 .xlsx를 지원합니다. 선택한 파일은 이 브라우저에 임시 저장되고, 비교 결과는 서버에 최근 24개까지 저장됩니다.</p></div></div>
+      <div className="section-head"><div><h2>근태 파일 비교</h2><p className="muted small">구형 엑셀 .xls와 .xlsx를 지원합니다. 선택한 파일은 이 브라우저에 임시 저장되고, 비교 이력은 최근 24개까지 표시됩니다. 급여용 출퇴근 기록은 따로 보관됩니다.</p></div></div>
       <div className="attendance-controls">
         <label className="field attendance-file">근태등록 엑셀 파일
-          <input type="file" accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={event => chooseFile(event.currentTarget.files?.[0] ?? null)}/>
+          <input type="file" disabled={busy || loadingSaved} accept=".xls,.xlsx,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={event => chooseFile(event.currentTarget.files?.[0] ?? null)}/>
         </label>
         <label className="field">비교할 월 <span className="muted small">선택</span>
           <input type="month" value={uploadMonth} onChange={event => setUploadMonth(event.target.value)}/>
@@ -309,19 +326,21 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
         <label className="field">시간외 분 단위 버림
           <span className="unit"><input type="number" min={0} max={240} step={5} value={overtimeRoundMinutes} onChange={event => setOvertimeRoundMinutes(Math.max(0, Math.min(240, Number(event.target.value) || 0)))}/>분</span>
         </label>
-        <button className="btn btn-primary attendance-submit" type="button" disabled={!file || busy || hasUnsavedActual} onClick={() => void compare()}>{busy ? '근무표와 비교 중…' : '근태 비교'}</button>
+        <button className="btn btn-primary attendance-submit" type="button" disabled={!file || busy || loadingSaved || recompareBusy || hasUnsavedActual} onClick={() => void compare()}>{busy ? '근무표와 비교 중…' : '근태 비교'}</button>
       </div>
-      {file && <div className="attendance-selected"><span><b>{file.name}</b><small>{(file.size / 1024).toFixed(1)}KB{uploadSaved ? ' · 이 브라우저에 저장됨' : ''}</small></span><button type="button" className="btn btn-ghost btn-sm" onClick={() => chooseFile(null)}>파일 변경</button></div>}
+      {file && <div className="attendance-selected"><span><b>{file.name}</b><small>{(file.size / 1024).toFixed(1)}KB{uploadSaved ? ' · 이 브라우저에 저장됨' : ''}</small></span><button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => chooseFile(null)}>파일 변경</button></div>}
       {reports.length > 0 && <label className="field attendance-history">저장된 비교 이력
-        <select value={selectedReportId} onChange={event => void openReport(event.target.value)}>
+        <select disabled={busy || loadingSaved || recompareBusy} value={selectedReportId} onChange={event => void openReport(event.target.value)}>
           {reports.map(report => <option key={report.id} value={report.id}>{report.fromDate} ~ {report.toDate} · {report.fileName} · {new Date(report.createdAt).toLocaleString('ko-KR')}</option>)}
         </select>
       </label>}
-      {reports.length > 0 && <div className="attendance-selected"><span><b>선택한 출퇴근 기록 재비교</b><small>현재 계획표와 저장된 실제 근무 수정, 위의 기준으로 새 이력을 만듭니다.</small></span><button className="btn btn-sm" type="button" disabled={!selectedReportId || loadingSaved || recompareBusy || hasUnsavedActual} onClick={() => void recompareSavedReport()}>{recompareBusy ? '현재 근무표로 다시 계산 중…' : '현재 근무표로 재비교'}</button></div>}
+      {reports.length > 0 && <div className="attendance-selected"><span><b>선택한 출퇴근 기록 재비교</b><small>현재 계획표와 저장된 실제 근무 수정, 위의 기준으로 새 이력을 만듭니다.</small></span><button className="btn btn-sm" type="button" disabled={!selectedReportId || busy || loadingSaved || recompareBusy || hasUnsavedActual} onClick={() => void recompareSavedReport()}>{recompareBusy ? '현재 근무표로 다시 계산 중…' : '현재 근무표로 재비교'}</button></div>}
       {error && <div className="alert alert-error" role="alert"><p>{error}</p></div>}
       {loadingSaved && <p className="muted small attendance-note">저장된 근태 이력을 불러오는 중…</p>}
       <p className="muted small attendance-note">비교할 월을 선택하면 파일에 있는 해당 월의 첫날부터 마지막 날까지 비교합니다. 비워두면 파일의 전체 기간을 비교합니다. 파일에 없는 기간은 비교하지 않습니다. 선택한 파일은 새로고침 후에도 이 브라우저에서 이어서 사용할 수 있습니다. 시간외 분은 설정한 단위로 버림 처리하며 0분이면 원래 분을 유지합니다. 실제 일정이 과거 근무표와 다르면 운영 설정에서 해당 날짜를 수정 허용한 뒤 근무표를 고쳐 다시 비교하세요.</p>
     </section>
+
+    <PayrollOvertime latestReport={reports[0]?.id} loading={loadingSaved || busy || recompareBusy} threshold={overtimeThresholdMinutes} round={overtimeRoundMinutes} hasUnsavedActual={hasUnsavedActual}/>
 
     {scopedResult && <>
       <section className="panel pad attendance-month-select">
@@ -349,7 +368,7 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
           <p className="muted small" role="status">{hasUnsavedActual
             ? '저장하지 않은 실근무 수정이 있습니다. 저장하면 월간 근무표와 내보내기에 반영됩니다.'
             : `이 비교 결과에 실근무 수정 ${(scopedResult.actualShifts ?? []).filter(shift => shift.date >= scopedResult.from && shift.date <= scopedResult.to).length}건 반영`}</p>
-          {hasUnsavedActual && <button className="btn btn-primary btn-sm" type="button" disabled={recompareBusy} onClick={() => void recompareSavedReport(actualDraft)}>{recompareBusy ? '저장 및 재계산 중…' : '실제 근무 저장 및 재계산'}</button>}
+          {hasUnsavedActual && <button className="btn btn-primary btn-sm" type="button" disabled={busy || loadingSaved || recompareBusy} onClick={() => void recompareSavedReport(actualDraft)}>{recompareBusy ? '저장 및 재계산 중…' : '실제 근무 저장 및 재계산'}</button>}
           {scopedResult.overtime.length > 0 && <button className="btn btn-primary btn-sm" type="button" disabled={exportBusy || hasUnsavedActual} onClick={() => void downloadOvertimeSheet()}>{exportBusy ? '기록부 만드는 중…' : `시간외 근무 기록부 엑셀 다운로드 (${scopedResult.overtime.length}건)`}</button>}
           {scopedResult.overtime.length > 0 && <button className="btn btn-sm" type="button" disabled={exportBusy || hasUnsavedActual} onClick={() => void downloadOvertimeSheet(undefined, 'hwpx')}>시간외근무명령부 한글 다운로드</button>}
           <div className="attendance-filters">
@@ -362,7 +381,7 @@ export function AttendancePage({ onDirtyChange }: { onDirtyChange: (dirty: boole
           <tbody>{visibleRows.map((row, index) => <tr key={`${row.date}:${row.employeeId ?? row.employeeName}:${index}`}>
             <td>{dateLabel(row.date)}</td><th scope="row">{row.employeeName}</th>
             <td>{(row.plannedCode === undefined ? row.scheduledCode : row.plannedCode) ? shiftNames[(row.plannedCode === undefined ? row.scheduledCode : row.plannedCode)!] : '근무표 없음'}</td>
-            <td>{row.employeeId !== null ? <><select aria-label={`${row.employeeName} ${row.date} 실제 근무`} value={actualDraft.find(item => item.employeeId === row.employeeId && item.date === row.date)?.code ?? 'planned'} disabled={recompareBusy} onChange={event => { const value = event.target.value; setActualDraft(current => { const other = current.filter(item => item.employeeId !== row.employeeId || item.date !== row.date); return value === 'planned' ? other : [...other, { employeeId: row.employeeId!, date: row.date, code: value as ActualShift['code'] }] }) }}><option value="planned">계획대로</option><option value="open">오픈</option><option value="close">마감</option><option value="full">종일</option><option value="off">휴무</option></select><small>{row.actualShiftEdited ? '저장된 실제 근무' : '계획 기준'}{row.expectedStart && row.expectedEnd ? ` · ${row.expectedStart}–${row.expectedEnd}` : ''}</small></> : '직원 확인 필요'}</td>
+            <td>{row.employeeId !== null ? <><select aria-label={`${row.employeeName} ${row.date} 실제 근무`} value={actualByCell.get(`${row.employeeId}:${row.date}`) ?? 'planned'} disabled={busy || loadingSaved || recompareBusy} onChange={event => { const value = event.target.value; setActualDraft(current => { const other = current.filter(item => item.employeeId !== row.employeeId || item.date !== row.date); return value === 'planned' ? other : [...other, { employeeId: row.employeeId!, date: row.date, code: value as ActualShift['code'] }] }) }}><option value="planned">계획대로</option>{!row.partTimeEmployee && row.plannedCode !== 'partTime' && row.scheduledCode !== 'partTime' && <><option value="open">오픈</option><option value="close">마감</option><option value="full">종일</option></>}<option value="off">휴무</option></select><small>{row.actualShiftEdited ? '저장된 실제 근무' : '계획 기준'}{row.expectedStart && row.expectedEnd ? ` · ${row.expectedStart}–${row.expectedEnd}` : ''}</small>{row.breakMinutes != null && <small>휴게 {row.breakMinutes}분{row.actualWorkMinutes != null ? ` · 실근로 ${formatWorkMinutes(row.actualWorkMinutes)}` : row.plannedWorkMinutes != null ? ` · 계획 ${formatWorkMinutes(row.plannedWorkMinutes)}` : ''}</small>}</> : '직원 확인 필요'}</td>
             <td><span>출근 {row.actualStart ?? '—'}</span><small>퇴근 {row.actualEnd ?? '—'}</small></td>
             <td><span className={`attendance-status status-${row.severity}`}>{row.status}</span>{(row.actualOvertimeMinutes ?? row.overtimeMinutes) > row.overtimeMinutes && <small>실제 초과 {(row.actualOvertimeMinutes ?? row.overtimeMinutes)}분 · 반영 {row.overtimeMinutes}분</small>}</td>
           </tr>)}</tbody>

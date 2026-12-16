@@ -87,7 +87,7 @@ router.patch('/api/requests/:id', requireAdmin, async (req, res) => {
       await recordScheduleHistory(month, req.user.username, `${request.date} 희망휴무 승인 및 고정`)
       await db.prepare('UPDATE requests SET status = ? WHERE id = ?').run(status, id)
       await db.prepare(`INSERT INTO shifts (employee_id, shift_date, code) VALUES (?, ?, 'off')
-        ON CONFLICT(employee_id, shift_date) DO UPDATE SET code = 'off', updated_at = CURRENT_TIMESTAMP`).run(request.employeeId, request.date)
+        ON CONFLICT(employee_id, shift_date) DO UPDATE SET code = 'off', work_start = NULL, work_end = NULL, break_minutes = NULL, updated_at = CURRENT_TIMESTAMP`).run(request.employeeId, request.date)
       await db.prepare(`INSERT INTO shift_locks (employee_id, shift_date, code) VALUES (?, ?, 'off')
         ON CONFLICT(employee_id, shift_date) DO UPDATE SET code = 'off'`).run(request.employeeId, request.date)
       await db.prepare('INSERT INTO locked_months (month) VALUES (?) ON CONFLICT(month) DO NOTHING').run(month)

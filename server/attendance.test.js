@@ -128,3 +128,32 @@ test('실제 근무 수정은 계획을 보존하면서 지문 퇴근과 실제 
   assert.equal(rest.rows[0].status, '휴무')
   assert.equal(rest.rows[0].actualShiftEdited, true)
 })
+
+test('Excel date and time serials retain wall-clock values across timezones and both Excel date systems', async () => {
+  const XLSX = await import('@e965/xlsx')
+  const { parseAttendanceWorkbook } = await import('./attendance.js')
+  for (const date1904 of [false, true]) {
+    const workbook = XLSX.utils.book_new()
+    workbook.Workbook = { WBProps: { date1904 } }
+    const date = Date.UTC(2026, 11, 1) / 86400000 + 25569 - (date1904 ? 1462 : 0)
+    const sheet = XLSX.utils.aoa_to_sheet([['이름', '근무일자', '출근', '퇴근'], ['직원', date, 9 / 24, 18 / 24]])
+    sheet.B2.z = 'yyyy-mm-dd'
+    sheet.C2.z = sheet.D2.z = 'hh:mm'
+    XLSX.utils.book_append_sheet(workbook, sheet, '근태')
+    const report = parseAttendanceWorkbook(XLSX.write(workbook, { bookType: 'xlsx', type: 'buffer' }))
+    assert.equal(report.from, '2026-12-01')
+    assert.equal(report.attendance[0].checkIn, '09:00')
+    assert.equal(report.attendance[0].checkOut, '18:00')
+  }
+})
+
+test('a saved punch cannot be reassigned to a different employee with the same name', () => {
+  const date = '2026-11-01'
+  const result = compareAttendance({
+    report: { from: date, to: date, attendance: [{ employeeId: 1, name: '동명', normalizedName: '동명', date, checkOut: '19:30' }] },
+    employees: [{ id: 2, name: '동명' }],
+    shifts: [{ employeeId: 2, date, code: 'open', start: '08:00', end: '17:00' }],
+  })
+  assert.equal(result.unmatched.length, 1)
+  assert.equal(result.overtime.length, 0)
+})

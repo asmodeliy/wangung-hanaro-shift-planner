@@ -9,6 +9,17 @@ import { planningInput, recordScheduleHistory } from '../lib/schedule-store.js'
 import { currentDataRevision } from '../lib/revision.js'
 
 export const router = Router()
+const autoEditableEmployees = "employee_id IN (SELECT id FROM employees WHERE active = 1 AND duty_type <> 'partTime')"
+
+// One database round trip per batch. Existing and locked cells always win.
+async function insertGeneratedShifts(shifts, lockedThroughDate) {
+  const rows = shifts.filter(entry => entry.date > lockedThroughDate)
+    .map(entry => [entry.employeeId, entry.date, entry.code])
+  if (!rows.length) return
+  await db.prepare(`INSERT INTO shifts (employee_id, shift_date, code)
+    SELECT (item->>0)::bigint, item->>1, item->>2 FROM jsonb_array_elements(?::jsonb) AS entries(item)
+    ON CONFLICT(employee_id, shift_date) DO NOTHING`).run(JSON.stringify(rows))
+}
 
 let generating = false
 function solveInWorker(input, timeoutMs = 30_000) {
@@ -129,7 +140,7 @@ router.post('/api/shifts/apply-option', requireAdmin, async (req, res, next) => 
     const input = { ...await planningInput(month), mode, lockedThroughDate: seoulDateKey() }
     const dates = new Set(monthDates(month))
     const employeeIds = new Set(input.employees.map(employee => employee.id))
-    if (shifts.length !== dates.size * employeeIds.size || shifts.some(item => !employeeIds.has(Number(item.employeeId)) || !dates.has(item.date) || !['open', 'close', 'full', 'off'].includes(item.code))) return res.status(400).json({ error: '편성안의 직원·날짜·근무 항목이 올바르지 않습니다.' })
+    if (shifts.length !== dates.size * employeeIds.size || shifts.some(item => !employeeIds.has(item?.employeeId) || !dates.has(item.date) || !['open', 'close', 'full', 'off'].includes(item.code))) return res.status(400).json({ error: '편성안의 직원·날짜·근무 항목이 올바르지 않습니다.' })
     if (new Set(shifts.map(item => `${item.employeeId}:${item.date}`)).size !== shifts.length) return res.status(400).json({ error: '편성안에 중복된 근무 칸이 있습니다.' })
     const issues = validateSchedule({ ...input, shifts }).issues
     const regularRestConflict = issues.find(issue => issue.code === 'simultaneousRegularRest')
@@ -141,16 +152,17 @@ router.post('/api/shifts/apply-option', requireAdmin, async (req, res, next) => 
     if (input.settings.operations.weekendRegularFullShift && issues.some(issue => issue.text.includes('주말 연속 종일근무'))) return res.status(422).json({ error: '같은 정규직의 토·일 연속 종일근무가 포함된 편성안은 적용할 수 없습니다.' })
     if (issues.some(issue => issue.text.includes('종일근무는 주말 정규직만 가능') || issue.text.includes('주간 종일근무'))) return res.status(422).json({ error: '종일근무는 주말 정규직만, 한 주에 한 번만 배정할 수 있습니다.' })
     if (issues.length && req.body?.confirmIssues !== true) return res.status(422).json({ error: `필수 운영 규칙 위반 ${issues.length}건이 있습니다. 확인 후 다시 적용해 주세요. ${[...new Set(issues.map(issue => issue.text))].slice(0, 3).join(' · ')}` })
-    const existingCells = new Set(input.existingShifts.map(entry => `${entry.employeeId}:${entry.date}`))
-    await db.transaction(async () => {
+    const applied = await db.transaction(async () => {
       await db.lock('schedule')
+      if (req.body.revision !== await currentDataRevision()) return false
       await recordScheduleHistory(month, req.user.username, '자동 편성안 적용')
-      if (mode === 'replace') await db.prepare('DELETE FROM shifts WHERE shift_date > ? AND shift_date >= ? AND shift_date < ?').run(input.lockedThroughDate, `${month}-01`, `${nextMonth(month)}-01`)
-      if (mode === 'rebalance') await db.prepare(`DELETE FROM shifts WHERE shift_date > ? AND shift_date >= ? AND shift_date < ? AND NOT EXISTS (SELECT 1 FROM shift_locks l WHERE l.employee_id = shifts.employee_id AND l.shift_date = shifts.shift_date)`).run(input.lockedThroughDate, `${month}-01`, `${nextMonth(month)}-01`)
-      const insert = db.prepare('INSERT INTO shifts (employee_id, shift_date, code) VALUES (?, ?, ?) ON CONFLICT(employee_id, shift_date) DO NOTHING')
-      for (const entry of shifts) if (entry.date > input.lockedThroughDate || existingCells.has(`${entry.employeeId}:${entry.date}`)) await insert.run(entry.employeeId, entry.date, entry.code)
+      if (mode === 'replace') await db.prepare(`DELETE FROM shifts WHERE shift_date > ? AND shift_date >= ? AND shift_date < ? AND ${autoEditableEmployees}`).run(input.lockedThroughDate, `${month}-01`, `${nextMonth(month)}-01`)
+      if (mode === 'rebalance') await db.prepare(`DELETE FROM shifts WHERE shift_date > ? AND shift_date >= ? AND shift_date < ? AND ${autoEditableEmployees} AND NOT EXISTS (SELECT 1 FROM shift_locks l WHERE l.employee_id = shifts.employee_id AND l.shift_date = shifts.shift_date)`).run(input.lockedThroughDate, `${month}-01`, `${nextMonth(month)}-01`)
+      await insertGeneratedShifts(shifts, input.lockedThroughDate)
+      await invalidateConfirmed(month)
+      return true
     })()
-    await invalidateConfirmed(month)
+    if (!applied) return res.status(409).json({ error: '편성 중 근무표가 변경되었습니다. 최신 정보로 다시 실행해 주세요.' })
     res.json({ ok: true })
   } catch (error) { next(error) }
 })
@@ -193,16 +205,18 @@ router.post('/api/shifts/generate', requireAdmin, async (req, res, next) => {
       const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')
       backupPath = await db.backup(`${month}-before-rebalance-${stamp}`)
     }
-    await db.transaction(async () => {
+    const applied = await db.transaction(async () => {
       await db.lock('schedule')
+      if (revision !== await currentDataRevision()) return false
       await recordScheduleHistory(month, req.user.username, `자동 편성 (${mode})`)
-      if (mode === 'replace') await db.prepare('DELETE FROM shifts WHERE shift_date > ? AND shift_date >= ? AND shift_date < ?').run(lockedThroughDate, month + '-01', nextMonth(month) + '-01')
+      if (mode === 'replace') await db.prepare(`DELETE FROM shifts WHERE shift_date > ? AND shift_date >= ? AND shift_date < ? AND ${autoEditableEmployees}`).run(lockedThroughDate, month + '-01', nextMonth(month) + '-01')
       if (mode === 'rebalance') await db.prepare(`DELETE FROM shifts WHERE shift_date > ? AND shift_date >= ? AND shift_date < ?
-        AND NOT EXISTS (SELECT 1 FROM shift_locks l WHERE l.employee_id = shifts.employee_id AND l.shift_date = shifts.shift_date)`).run(lockedThroughDate, month + '-01', nextMonth(month) + '-01')
-      const insert = db.prepare('INSERT INTO shifts (employee_id, shift_date, code) VALUES (?, ?, ?) ON CONFLICT(employee_id, shift_date) DO NOTHING')
-      for (const entry of result.shifts) if (entry.date > lockedThroughDate || existingCells.has(`${entry.employeeId}:${entry.date}`)) await insert.run(entry.employeeId, entry.date, entry.code)
+        AND ${autoEditableEmployees} AND NOT EXISTS (SELECT 1 FROM shift_locks l WHERE l.employee_id = shifts.employee_id AND l.shift_date = shifts.shift_date)`).run(lockedThroughDate, month + '-01', nextMonth(month) + '-01')
+      await insertGeneratedShifts(result.shifts, lockedThroughDate)
+      await invalidateConfirmed(month)
+      return true
     })()
-    await invalidateConfirmed(month)
+    if (!applied) return res.status(409).json({ error: '편성 중 근무표가 변경되었습니다. 최신 정보로 다시 실행해 주세요.' })
     res.json({ ok: true, targetRestDays: result.targetRestDays, assignments: result.shifts.length - skippedLockedBlanks.length, warnings, optimal: result.optimal, backup: backupPath })
   } catch (error) { next(error) }
   finally { generating = false }

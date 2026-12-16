@@ -687,3 +687,145 @@ test('깨진 쿠키·본문과 없는 주소는 500이 아니다, 로그인 실�
   for (let index = 0; index < 10; index += 1) assert.equal((await attempt()).status, 401)
   assert.equal((await attempt()).status, 429)
 })
+
+test('part-time shifts preserve daily hours and breaks in history, payroll comparison and exports', async () => {
+  const created = await call('/api/employees', 'POST', { name: '파트타임 테스트', employmentType: '계약직', dutyType: 'partTime' })
+  assert.equal(created.status, 201)
+  const employeeId = created.data.id
+  const date = '2096-09-02'
+  const cell = { employeeId, date, code: 'partTime', start: '08:30', end: '14:00', breakMinutes: 60 }
+  assert.equal((await call('/api/shifts', 'PUT', { ...cell, code: 'open' })).status, 422)
+  assert.equal((await call('/api/shifts', 'PUT', { ...cell, breakMinutes: 330 })).status, 400)
+  assert.equal((await call('/api/shifts', 'PUT', cell)).status, 200)
+  assert.equal((await call('/api/shifts', 'PUT', { ...cell, breakMinutes: 30 })).status, 200)
+  const history = await call('/api/shifts/history?month=2096-09')
+  assert.equal((await call(`/api/shifts/history/${history.data[0].id}/restore`, 'POST')).status, 200)
+  const shift = (await call('/api/shifts?month=2096-09')).data.find(item => item.employeeId === employeeId)
+  assert.deepEqual({ code: shift.code, start: shift.start, end: shift.end, breakMinutes: shift.breakMinutes },
+    { code: 'partTime', start: '08:30', end: '14:00', breakMinutes: 60 })
+
+  const comparison = await uploadTestPunches([['파트타임 테스트', date, '08:30', '14:30']])
+  const row = comparison.data.rows.find(item => item.employeeId === employeeId)
+  assert.equal(row.plannedWorkMinutes, 270)
+  assert.equal(row.actualWorkMinutes, 300)
+  assert.equal(row.overtimeMinutes, 30)
+  const response = await fetch(`${baseUrl}/api/export/schedule.xlsx?months=2096-09`, { headers: { Cookie: cookie } })
+  assert.equal(response.status, 200)
+  const { default: ExcelJS } = await import('exceljs')
+  const workbook = new ExcelJS.Workbook()
+  await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()))
+  const sheet = workbook.worksheets[0]
+  const exportRow = sheet.getSheetValues().findIndex(values => values?.[1] === '파트타임 테스트')
+  assert.ok(exportRow > 0)
+  const duration = sheet.getCell(exportRow, 4)
+  assert.equal(duration.numFmt, '[h]:mm')
+  assert.equal(sheet.getCell(exportRow, 33).formula, `SUM(C${exportRow}:AF${exportRow})`)
+  assert.equal(duration.value.getTime() - Date.UTC(1899, 11, 30), 270 * 60_000)
+  for (const layout of ['table', 'calendar']) {
+    const pdf = await fetch(`${baseUrl}/api/export/schedule.pdf?months=2096-09&layout=${layout}`, { headers: { Cookie: cookie } })
+    assert.equal(pdf.status, 200)
+    await pdf.arrayBuffer()
+  }
+  const validation = await call('/api/shifts/validation?month=2096-09')
+  assert.ok(validation.data.stats.every(item => item.employeeId !== employeeId))
+  const { default: pg } = await import('pg')
+  const connection = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL })
+  await connection.connect()
+  let revision
+  try { revision = Number((await connection.query("SELECT meta_value FROM app_meta WHERE meta_key = 'data_revision'")).rows[0].meta_value) }
+  finally { await connection.end() }
+  const roster = (await call('/api/employees')).data.filter(employee => employee.active && employee.dutyType !== 'partTime')
+  const shifts = roster.flatMap(employee => Array.from({ length: 30 }, (_, day) => ({
+    employeeId: employee.id, date: `2096-09-${String(day + 1).padStart(2, '0')}`, code: 'open',
+  })))
+  const applied = await call('/api/shifts/apply-option', 'POST', { month: '2096-09', mode: 'replace', shifts, revision, confirmIssues: true })
+  assert.equal(applied.status, 200, applied.data.error)
+  assert.deepEqual((await call('/api/shifts?month=2096-09')).data.find(item => item.employeeId === employeeId), shift)
+})
+
+async function uploadTestPunches(rows) {
+  const workbook = XLSX.utils.book_new()
+  XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([['이름', '근무일자', '출근', '퇴근'], ...rows]), '근태')
+  const response = await callRaw('/api/attendance/compare', 'POST', XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }), { 'Content-Type': 'application/octet-stream' })
+  assert.equal(response.status, 200, response.data.error)
+  return response
+}
+
+test('payroll selects records by date and employment type across reports and uses current actual shifts', async () => {
+  const regular = await call('/api/employees', 'POST', { name: '급여 정규 테스트', employmentType: '정규직' })
+  const contract = await call('/api/employees', 'POST', { name: '급여 계약 테스트', employmentType: '계약직' })
+  assert.equal(regular.status, 201)
+  assert.equal(contract.status, 201)
+  for (const employeeId of [regular.data.id, contract.data.id]) for (const date of ['2096-11-20', '2096-12-20']) {
+    assert.equal((await call('/api/shifts', 'PUT', { employeeId, date, code: 'open' })).status, 200)
+  }
+  const first = [
+    ['급여 정규 테스트', '2096-11-20', '08:00', '18:00'],
+    ['급여 계약 테스트', '2096-11-20', '08:30', '18:00'],
+  ]
+  await uploadTestPunches(first)
+  const updated = await uploadTestPunches([first[0], ['급여 계약 테스트', '2096-11-20', '11:00', '21:00']])
+  assert.equal((await call(`/api/attendance/reports/${updated.data.reportId}/recompare`, 'POST', {
+    actualShifts: [{ employeeId: contract.data.id, date: '2096-11-20', code: 'close' }],
+  })).status, 200)
+  await uploadTestPunches([
+    ['급여 정규 테스트', '2096-12-20', '08:00', '19:00'],
+    ['급여 계약 테스트', '2096-12-20', '08:30', '18:00'],
+  ])
+  const payroll = { from: '2096-11-20', to: '2096-12-20', employmentType: '계약직' }
+  const preview = await call('/api/attendance/payroll-overtime', 'POST', payroll)
+  assert.equal(preview.status, 200)
+  assert.equal(preview.data.count, 2)
+  assert.equal(preview.data.totalMinutes, 90)
+  assert.equal(preview.data.changes[0].scheduledCode, 'close')
+  assert.ok(preview.data.missingDates.includes('2096-12-01'))
+  const regularPreview = await call('/api/attendance/payroll-overtime', 'POST', { from: '2096-11-01', to: '2096-11-30', employmentType: '정규직' })
+  assert.equal(regularPreview.data.count, 1)
+  assert.equal(regularPreview.data.totalMinutes, 60)
+  for (const endpoint of ['overtime-sheet', 'overtime-hwpx']) {
+    const download = await fetch(`${baseUrl}/api/attendance/${endpoint}`, {
+      method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ payroll }),
+    })
+    assert.equal(download.status, 200)
+    assert.ok((await download.arrayBuffer()).byteLength > 0)
+  }
+})
+
+test('payroll survives the comparison history limit and re-opening old uploads, without invalidating a schedule preview', async () => {
+  const name = '급여 이력 검증'
+  const date = '2097-02-01'
+  const { data: employee } = await call('/api/employees', 'POST', { name, employmentType: '계약직', dutyType: 'partTime' })
+  assert.equal((await call('/api/shifts', 'PUT', { employeeId: employee.id, date, code: 'partTime', start: '09:00', end: '15:00', breakMinutes: 30 })).status, 200)
+  const old = await uploadTestPunches([[name, date, '09:00', '16:00']])
+  await uploadTestPunches([[name, date, '09:00', '15:30']])
+  const comparison = await call(`/api/attendance/reports/${old.data.reportId}/recompare`, 'POST', {})
+  assert.equal(comparison.status, 200)
+  const payroll = { from: date, to: '2097-02-02', employmentType: '계약직' }
+  const preview = () => call('/api/attendance/payroll-overtime', 'POST', payroll)
+  assert.equal((await preview()).data.totalMinutes, 30)
+  for (let i = 0; i < 24; i++) await uploadTestPunches([[name, '2097-02-03', '09:00', '16:00']])
+  assert.equal((await call(`/api/attendance/reports/${comparison.data.reportId}`)).status, 404)
+  const { default: pg } = await import('pg')
+  const client = new pg.Client({ connectionString: process.env.TEST_DATABASE_URL })
+  await client.connect()
+  try {
+    const revision = async () => (await client.query("SELECT meta_value FROM app_meta WHERE meta_key = 'data_revision'")).rows[0].meta_value
+    const before = await revision()
+    const result = await preview()
+    assert.equal(result.data.totalMinutes, 30)
+    assert.deepEqual(result.data.missingDates, ['2097-02-02'])
+    for (const format of ['overtime-sheet', 'overtime-hwpx']) {
+      const download = await fetch(`${baseUrl}/api/attendance/${format}`, {
+        method: 'POST', headers: { Cookie: cookie, 'Content-Type': 'application/json' }, body: JSON.stringify({ payroll, previewId: result.data.previewId }),
+      })
+      assert.equal(download.status, 200)
+      await download.arrayBuffer()
+    }
+    assert.equal(await revision(), before)
+    await uploadTestPunches([[name, date, '09:00', '16:15']])
+    const stale = await call('/api/attendance/overtime-sheet', 'POST', { payroll, previewId: result.data.previewId })
+    assert.equal(stale.status, 400)
+    assert.match(stale.data.error, /다시 확인/)
+    assert.equal((await preview()).data.totalMinutes, 60)
+  } finally { await client.end() }
+})

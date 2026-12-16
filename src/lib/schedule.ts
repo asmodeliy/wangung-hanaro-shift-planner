@@ -1,9 +1,10 @@
 import type { DayRequest, Employee, Operations, Settings, Shift, ShiftCode, Times } from '../types'
 
 export const weekdays = ['일', '월', '화', '수', '목', '금', '토']
+const seoulDateFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' })
 /** 서울 기준 오늘. 화면을 켜 둔 채 날짜가 바뀌어도 맞도록 부를 때마다 계산한다. */
 export function getTodayKey(): string {
-  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date()).map(part => [part.type, part.value]))
+  const parts = Object.fromEntries(seoulDateFormatter.formatToParts(new Date()).map(part => [part.type, part.value]))
   return `${parts.year}-${parts.month}-${parts.day}`
 }
 export function getToday(): Date {
@@ -31,14 +32,14 @@ export const isLockedDate = (date: string, settings: Settings) => date < getToda
 export const isActive = (employee: Employee) => employee.active === true || employee.active === 1
 
 
-export const shiftText: Record<ShiftCode, string> = { open: '오픈', close: '마감', full: '종일', off: '휴무' }
-export const shiftShort: Record<ShiftCode, string> = { open: '오', close: '마', full: '종', off: '휴' }
+export const shiftText: Record<ShiftCode, string> = { open: '오픈', close: '마감', full: '종일', off: '휴무', partTime: '파트타임' }
+export const shiftShort: Record<ShiftCode, string> = { open: '오', close: '마', full: '종', off: '휴', partTime: '파' }
 export const employmentLabel = (employee: Employee) => employee.employmentType === '계약직' ? '계약직' : '정규직'
 
 /** Working hours for one assignment. Managers see the configured times, staff see the server-provided ones. */
 export function shiftHours(employee: Employee, shift: Shift | undefined, settings: Settings, isAdmin: boolean): Times | null {
   if (!shift || shift.code === 'off') return null
-  if (!isAdmin) return shift.start && shift.end ? { start: shift.start, end: shift.end } : null
+  if (!isAdmin || shift.code === 'partTime') return shift.start && shift.end ? { start: shift.start, end: shift.end } : null
   if (settings.storeDutyGroups.compose.includes(employee.id)) return settings.shiftTimes.compose
   return shift.code === 'full' ? fullShiftTimesForEmployee(employee, settings) : shiftTimesForStaff(employee, shift.code, settings)
 }

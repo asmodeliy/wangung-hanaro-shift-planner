@@ -1,3 +1,4 @@
+import { PartTimeShiftDialog } from '../components/PartTimeShiftDialog'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { MarkContext, markKey, type Mark } from '../lib/marks'
 import { MarkDock } from '../components/MarkDock'
@@ -24,7 +25,7 @@ function RestSummary({ app }: { app: AppState }) {
     <div className="table-wrap">
       <table className="data-table">
         <thead><tr><th scope="col">직원</th><th scope="col">{monthLabel(previous)}</th><th scope="col">{monthLabel(app.month)}</th></tr></thead>
-        <tbody>{app.activeEmployees.map(employee => {
+        <tbody>{app.activeEmployees.filter(employee => employee.dutyType !== 'partTime').map(employee => {
           const stat = app.employeeStats.get(employee.id)
           return <tr key={employee.id}><th scope="row">{employee.name}</th><td>{describe(stat?.previousRest)}</td><td>{describe(stat)}</td></tr>
         })}</tbody>
@@ -150,7 +151,7 @@ export function SchedulePage({ app }: { app: AppState }) {
         <span className="spacer"/>
         <ul className="legend" aria-label="범례">
           <li><span className="swatch-shift chip-open">오</span>오픈</li><li><span className="swatch-shift chip-close">마</span>마감</li>
-          <li><span className="swatch-shift chip-full">종</span>종일</li><li><span className="swatch-shift chip-off">휴</span>휴무</li>
+          <li><span className="swatch-shift chip-full">종</span>종일</li>{activeEmployees.some(employee => employee.dutyType === 'partTime') && <li><span className="swatch-shift chip-partTime">파</span>파트타임</li>}<li><span className="swatch-shift chip-off">휴</span>휴무</li>
           <li><i className="chip-dot"/>희망휴무</li>{isAdmin && <li><Icon name="pin" size={12}/>고정</li>}
         </ul>
       </div>
@@ -191,6 +192,7 @@ export function SchedulePage({ app }: { app: AppState }) {
       <ul className="bullet-list">{confirmReview.problems.map((item, index) => <li key={`${item.text}:${index}`}>{item.text}</li>)}</ul>
     </Modal>}
     {isAdmin && <OptionsDialog app={app} key={app.scheduleOptions ? `${app.scheduleOptions.month}:${app.scheduleOptions.mode}` : 'none'}/>}
+    {isAdmin && app.partTimeEdit?.date.startsWith(monthKey(month) + '-') && <PartTimeShiftDialog app={app} cell={app.partTimeEdit} key={`${app.partTimeEdit.employeeId}:${app.partTimeEdit.date}`}/>}
     {dialog === 'export' && <ExportDialog currentMonth={monthKey(month)} allowActual={isAdmin} onClose={() => setDialog(null)}/>}
     {dialog === 'history' && <HistoryDialog app={app} onClose={() => setDialog(null)}/>}
     {dialog === 'reference' && <ReferenceDialog onClose={() => setDialog(null)}/>}

@@ -6,7 +6,7 @@ import { applyActualShifts } from '../attendance.js'
 import { monthDates, restTarget } from '../planner.js'
 import { nextMonth } from '../lib/dates.js'
 import { readSettings } from '../lib/settings.js'
-import { activeEmployees, holidaysFor, readActualShifts } from '../lib/schedule-store.js'
+import { activeEmployees, holidaysFor, readActualShifts, shiftWorkColumns } from '../lib/schedule-store.js'
 
 export const router = Router()
 
@@ -27,7 +27,7 @@ async function exportPayload(req) {
   const activeIds = new Set(employees.map(employee => employee.id))
   const data = []
   for (const month of months) {
-    const planned = await db.prepare('SELECT employee_id AS employeeId, shift_date AS date, code FROM shifts WHERE shift_date >= ? AND shift_date < ? ORDER BY shift_date, employee_id').all(`${month}-01`, `${nextMonth(month)}-01`)
+    const planned = await db.prepare(`SELECT employee_id AS employeeId, shift_date AS date, code, ${shiftWorkColumns} FROM shifts WHERE shift_date >= ? AND shift_date < ? ORDER BY shift_date, employee_id`).all(`${month}-01`, `${nextMonth(month)}-01`)
     const shifts = (actual ? applyActualShifts(planned, await readActualShifts(`${month}-01`, monthDates(month).at(-1))) : planned)
       .filter(shift => activeIds.has(shift.employeeId))
     const holidays = holidaysFor(Number(month.slice(0, 4)), settings).filter(item => item.date.startsWith(`${month}-`))

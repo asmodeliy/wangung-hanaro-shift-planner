@@ -1,3 +1,4 @@
+import { netWorkMinutes } from '../shared/work-time.mjs'
 import * as XLSX from '@e965/xlsx'
 
 const maxRows = 10_000
@@ -10,10 +11,10 @@ export function normalizeAttendanceName(value) {
   return cleanText(value).normalize('NFKC').replace(/[\s\u200b\u3000]/g, '').toLocaleLowerCase('ko-KR')
 }
 
-function parseDate(value) {
+function parseDate(value, date1904) {
   if (value instanceof Date && Number.isFinite(value.getTime())) return value.toISOString().slice(0, 10)
   if (typeof value === 'number') {
-    const parsed = XLSX.SSF.parse_date_code(value)
+    const parsed = XLSX.SSF.parse_date_code(value, { date1904 })
     if (parsed?.y && parsed?.m && parsed?.d) return `${parsed.y}-${String(parsed.m).padStart(2, '0')}-${String(parsed.d).padStart(2, '0')}`
     return null
   }
@@ -55,7 +56,8 @@ export function parseAttendanceWorkbook(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 8) throw new Error('근태 파일이 비어 있거나 올바르지 않습니다.')
   let workbook
   try {
-    workbook = XLSX.read(buffer, { type: 'buffer', cellDates: true, bookVBA: false, WTF: false })
+    // Excel serial dates and times are local wall-clock values, independent of the server timezone.
+    workbook = XLSX.read(buffer, { type: 'buffer', cellDates: false, bookVBA: false, WTF: false })
   } catch {
     throw new Error('엑셀 파일을 읽을 수 없습니다. 원본 .xls 또는 .xlsx 파일인지 확인해 주세요.')
   }
@@ -78,11 +80,13 @@ export function parseAttendanceWorkbook(buffer) {
     checkIn: columnIndex(headers, ['출근']),
     checkOut: columnIndex(headers, ['퇴근']),
   }
-  const sourceRows = matrix.slice(headerRow + 1).slice(0, maxRows)
+  const sourceRows = matrix.slice(headerRow + 1)
+  if (sourceRows.length > maxRows) throw new Error('근태 파일은 10,000행 이내로 나누어 올려 주세요.')
+  const date1904 = Boolean(workbook.Workbook?.WBProps?.date1904)
   const records = []
   for (const row of sourceRows) {
     const name = cleanText(row[indices.name])
-    const date = parseDate(row[indices.date])
+    const date = parseDate(row[indices.date], date1904)
     if (!name || !date) continue
     records.push({ name, normalizedName: normalizeAttendanceName(name), date, checkIn: parseTime(row[indices.checkIn]), checkOut: parseTime(row[indices.checkOut]) })
   }
@@ -135,16 +139,16 @@ export function compareAttendance({ report, employees, shifts, actualShifts = []
     employeeByName.get(key).push(employee)
   }
   const employeeById = new Map(employees.map(employee => [Number(employee.id), employee]))
-  const dateKeys = []
-  for (let date = new Date(`${report.from}T00:00:00Z`), end = new Date(`${report.to}T00:00:00Z`); date <= end; date.setUTCDate(date.getUTCDate() + 1)) dateKeys.push(date.toISOString().slice(0, 10))
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now)
   const currentMinuteParts = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(now).split(':').map(Number)
   const currentMinute = currentMinuteParts[0] * 60 + currentMinuteParts[1]
-  const scheduleByCell = new Map(shifts.map(shift => [`${Number(shift.employeeId)}:${shift.date}`, shift]))
   const actualByCell = new Map()
   const unmatched = []
   for (const record of report.attendance) {
-    const candidates = employeeByName.get(record.normalizedName) ?? []
+    if (record.date < report.from || record.date > report.to) continue
+    const candidates = record.employeeId != null
+      ? [employeeById.get(Number(record.employeeId))].filter(Boolean)
+      : employeeByName.get(record.normalizedName) ?? []
     if (candidates.length !== 1) {
       if (record.checkIn || record.checkOut) unmatched.push({ name: record.name, date: record.date, checkIn: record.checkIn, checkOut: record.checkOut, reason: candidates.length ? '동일한 직원명이 여러 명입니다.' : '직원 목록에서 이름을 찾지 못했습니다.' })
       continue
@@ -240,9 +244,17 @@ export function compareAttendance({ report, employees, shifts, actualShifts = []
       earlyMinutes,
       overtimeMinutes,
       actualOvertimeMinutes,
+      ...(employee?.dutyType === 'partTime' ? { partTimeEmployee: true } : {}),
+      ...(scheduledCode === 'partTime' ? {
+        breakMinutes: shift.breakMinutes,
+        plannedWorkMinutes: netWorkMinutes(expectedStart, expectedEnd, shift.breakMinutes),
+        actualWorkMinutes: netWorkMinutes(actualStart, actualEnd, shift.breakMinutes),
+      } : {}),
     })
   }
-  for (const date of dateKeys) for (const shift of shifts.filter(item => item.date === date)) {
+  for (const shift of shifts) {
+    const date = shift.date
+    if (date < report.from || date > report.to) continue
     const employee = employeeById.get(Number(shift.employeeId))
     if (!employee) continue
     const key = `${Number(employee.id)}:${date}`
@@ -250,9 +262,10 @@ export function compareAttendance({ report, employees, shifts, actualShifts = []
     addRow({ employee, date, shift, actual: actualByCell.get(key) })
   }
   for (const [key, actual] of actualByCell) if (!seen.has(key)) {
-    addRow({ employee: employeeById.get(actual.employeeId), date: actual.date, shift: scheduleByCell.get(key), actual })
+    addRow({ employee: employeeById.get(actual.employeeId), date: actual.date, actual })
   }
   rows.sort((a, b) => a.date.localeCompare(b.date) || (a.employeeName.localeCompare(b.employeeName, 'ko')))
+  const eligible = rows.filter(row => row.overtimeMinutes >= overtimeThresholdMinutes && row.overtimeMinutes > 0)
   const counts = {
     compared: rows.filter(row => row.scheduledCode && row.scheduledCode !== 'off').length,
     normal: rows.filter(row => row.severity === 'ok').length,
@@ -260,10 +273,10 @@ export function compareAttendance({ report, employees, shifts, actualShifts = []
     inProgress: rows.filter(row => row.status.includes('근무 중')).length,
     unexpectedWork: rows.filter(row => row.status.includes('휴무일 출근') || row.status.includes('근무표 미편성')).length,
     unmatched: unmatched.length,
-    overtime: rows.filter(row => row.overtimeMinutes >= overtimeThresholdMinutes && row.overtimeMinutes > 0).length,
-    overtimeMinutes: rows.filter(row => row.overtimeMinutes >= overtimeThresholdMinutes && row.overtimeMinutes > 0).reduce((total, row) => total + row.overtimeMinutes, 0),
+    overtime: eligible.length,
+    overtimeMinutes: eligible.reduce((total, row) => total + row.overtimeMinutes, 0),
   }
-  const overtime = rows.filter(row => row.overtimeMinutes >= overtimeThresholdMinutes && row.overtimeMinutes > 0).map(row => ({
+  const overtime = eligible.map(row => ({
     employeeId: row.employeeId,
     employeeName: row.employeeName,
     date: row.date,
@@ -282,7 +295,7 @@ export function recompareAttendance({ savedResult, employees, shifts, actualShif
   }
   const attendance = savedResult.rows
     .filter(row => row.actualStart || row.actualEnd)
-    .map(row => ({ name: row.employeeName, normalizedName: normalizeAttendanceName(row.employeeName), date: row.date, checkIn: row.actualStart, checkOut: row.actualEnd }))
+    .map(row => ({ employeeId: row.employeeId, name: row.employeeName, normalizedName: normalizeAttendanceName(row.employeeName), date: row.date, checkIn: row.actualStart, checkOut: row.actualEnd }))
   for (const row of savedResult.unmatched) {
     if (row.checkIn || row.checkOut) attendance.push({ name: row.name, normalizedName: normalizeAttendanceName(row.name), date: row.date, checkIn: row.checkIn, checkOut: row.checkOut })
   }

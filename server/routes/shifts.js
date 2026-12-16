@@ -1,32 +1,33 @@
 import { Router } from 'express'
+import { netWorkMinutes } from '../../shared/work-time.mjs'
 import db from '../postgres.js'
 import { requireAdmin } from '../lib/auth.js'
 import { canWorkFullShift, monthDates, seoulDateKey, validDate, validateSchedule, weekDates } from '../planner.js'
 import { confirmationToken } from '../confirmation.js'
 import { nextMonth } from '../lib/dates.js'
 import { invalidateConfirmed, readSettings, shiftTimesForEmployee, updateSettings } from '../lib/settings.js'
-import { photoIssues, planningInput, readActualShifts, readDataJson, recordScheduleHistory, snapshotShiftSql, writeDataJson } from '../lib/schedule-store.js'
+import { photoIssues, planningInput, readActualShifts, readDataJson, recordScheduleHistory, shiftWorkColumns, snapshotShiftSql, writeDataJson } from '../lib/schedule-store.js'
 
 export const router = Router()
 
 router.get('/api/shifts', async (req, res) => {
   const month = String(req.query.month ?? '')
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return res.status(400).json({ error: '월 형식은 YYYY-MM이어야 합니다.' })
-  const rows = await db.prepare(`SELECT s.employee_id AS employeeId, s.shift_date AS date, s.code, e.name AS employeeName, e.employment_type AS employmentType, e.produce_qualified AS produceQualified, e.produce_backup AS produceBackup, CASE WHEN l.employee_id IS NULL THEN 0 ELSE 1 END AS locked
+  const rows = await db.prepare(`SELECT s.employee_id AS employeeId, s.shift_date AS date, s.code, ${shiftWorkColumns}, e.name AS employeeName, e.employment_type AS employmentType, e.produce_qualified AS produceQualified, e.produce_backup AS produceBackup, CASE WHEN l.employee_id IS NULL THEN 0 ELSE 1 END AS locked
     FROM shifts s JOIN employees e ON e.id = s.employee_id LEFT JOIN shift_locks l ON l.employee_id = s.employee_id AND l.shift_date = s.shift_date WHERE s.shift_date >= ? AND s.shift_date < ? ORDER BY s.shift_date, e.sort_order, e.id`)
     .all(`${month}-01`, `${nextMonth(month)}-01`)
   if (req.user.role === 'admin') return res.json(rows.map(row => ({ ...row, locked: Boolean(row.locked) })))
   const settings = await readSettings()
   res.json(rows.map(({ employmentType, produceQualified, produceBackup, locked, ...row }) => {
-    const times = row.code === 'off' ? null : shiftTimesForEmployee(employmentType, row.code, settings, Boolean(produceQualified), Boolean(produceBackup), row.employeeId)
+    const times = row.code === 'partTime' ? row : row.code === 'off' ? null : shiftTimesForEmployee(employmentType, row.code, settings, Boolean(produceQualified), Boolean(produceBackup), row.employeeId)
     return { ...row, locked: Boolean(locked), start: times?.start ?? null, end: times?.end ?? null }
   }))
 })
 router.get('/api/shifts/history', requireAdmin, async (req, res) => {
   const month = String(req.query.month ?? '')
   if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return res.status(400).json({ error: '월 형식은 YYYY-MM이어야 합니다.' })
-  const rows = await db.prepare('SELECT id, month, username, action, created_at AS createdAt, snapshot FROM schedule_history WHERE month = ? ORDER BY id DESC LIMIT 100').all(month)
-  res.json(rows.map(({ snapshot, ...row }) => ({ ...row, shiftCount: JSON.parse(snapshot).shifts?.length ?? 0 })))
+  const rows = await db.prepare('SELECT id, month, username, action, created_at AS createdAt, json_array_length(snapshot::json->\'shifts\') AS shiftCount FROM schedule_history WHERE month = ? ORDER BY id DESC LIMIT 100').all(month)
+  res.json(rows)
 })
 router.post('/api/shifts/history/:id/restore', requireAdmin, async (req, res, next) => {
   const id = Number(req.params.id)
@@ -55,28 +56,28 @@ router.post('/api/shifts/history/:id/restore', requireAdmin, async (req, res, ne
     await db.transaction(async () => {
       await db.lock('schedule')
       await recordScheduleHistory(month, user, action)
-      for (const date of dates) {
-        await db.prepare('DELETE FROM shifts WHERE shift_date = ?').run(date)
-        await db.prepare('DELETE FROM shift_locks WHERE shift_date = ?').run(date)
-      }
-      const addShift = db.prepare('INSERT INTO shifts (employee_id, shift_date, code) VALUES (?, ?, ?)')
-      const addLock = db.prepare('INSERT INTO shift_locks (employee_id, shift_date, code) VALUES (?, ?, ?)')
-      for (const item of shifts) await addShift.run(Number(item.employeeId), item.date, item.code)
-      for (const item of locks) await addLock.run(Number(item.employeeId), item.date, item.code)
+      await db.prepare('DELETE FROM shifts WHERE shift_date = ANY(?::text[])').run(dates)
+      await db.prepare('DELETE FROM shift_locks WHERE shift_date = ANY(?::text[])').run(dates)
+      await db.prepare(`INSERT INTO shifts (employee_id, shift_date, code, work_start, work_end, break_minutes)
+        SELECT (item->>'employeeId')::bigint, item->>'date', item->>'code', item->>'start', item->>'end',
+          (item->>'breakMinutes')::integer FROM jsonb_array_elements(?::jsonb) AS entries(item)`).run(JSON.stringify(shifts))
+      await db.prepare(`INSERT INTO shift_locks (employee_id, shift_date, code)
+        SELECT (item->>'employeeId')::bigint, item->>'date', item->>'code'
+        FROM jsonb_array_elements(?::jsonb) AS entries(item)`).run(JSON.stringify(locks))
       const keepsLocks = await db.prepare(countRemainingLocks).get(from, until)
       if (lockedMonth || keepsLocks) await db.prepare('INSERT INTO locked_months (month) VALUES (?) ON CONFLICT(month) DO NOTHING').run(month)
       else await db.prepare('DELETE FROM locked_months WHERE month = ?').run(month)
+      await invalidateConfirmed(month)
     })()
-    await invalidateConfirmed(month)
     const omittedEmployees = snapshot.shifts.filter(item => !employees.has(Number(item.employeeId))).length
     const keptPastDates = frozenCurrentCount
     res.json({ ok: true, month, restored: shifts.length, omittedEmployees, keptPastDates })
   } catch (error) { next(error) }
 })
 router.put('/api/shifts', requireAdmin, async (req, res) => {
-  const { date, code } = req.body ?? {}
+  const { date, code, start, end, breakMinutes } = req.body ?? {}
   const employee = Number(req.body?.employeeId)
-  if (!Number.isInteger(employee) || !validDate(String(date ?? '')) || !['open', 'close', 'full', 'off', ''].includes(code)) return res.status(400).json({ error: '근무표 입력을 확인해 주세요.' })
+  if (!Number.isInteger(employee) || !validDate(String(date ?? '')) || !['open', 'close', 'full', 'off', 'partTime', ''].includes(code)) return res.status(400).json({ error: '근무표 입력을 확인해 주세요.' })
   const month = date.slice(0, 7)
   // 검사와 저장을 한 잠금 안에서 처리해, 동시에 눌러도 '종일 하루 1명' 같은 규칙이 깨지지 않게 한다.
   const failure = await db.transaction(async () => {
@@ -84,8 +85,14 @@ router.put('/api/shifts', requireAdmin, async (req, res) => {
     const settings = await readSettings()
     const explicitPastEdit = date < seoulDateKey() && settings.editablePastShiftDates.includes(date)
     if (date < seoulDateKey() && !explicitPastEdit) return [409, `${date}는 지난 날짜라 고정되어 수정할 수 없습니다.`]
-    const record = await db.prepare('SELECT id, employment_type AS employmentType, work_rules FROM employees WHERE id = ? AND active = 1').get(employee)
+    const record = await db.prepare('SELECT id, employment_type AS employmentType, duty_type AS dutyType, work_rules FROM employees WHERE id = ? AND active = 1').get(employee)
     if (!record) return [404, '재직 직원을 찾을 수 없습니다.']
+    if (code && code !== 'off' && (code === 'partTime') !== (record.dutyType === 'partTime')) {
+      return [422, '파트타이머 근무는 근무시간을 직접 입력해 주세요.']
+    }
+    if (code === 'partTime' && netWorkMinutes(start, end, breakMinutes) === null) {
+      return [400, '종료 시각은 시작 시각보다 늦고, 휴게시간은 전체 근무시간보다 짧아야 합니다.']
+    }
     if (code === 'full') {
       if (!canWorkFullShift({ workRules: JSON.parse(record.work_rules) })) {
         const isWeekend = [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay())
@@ -97,8 +104,8 @@ router.put('/api/shifts', requireAdmin, async (req, res) => {
       if (othersOnFull) return [422, '하루에 종일근무는 한 명만 배정할 수 있습니다.']
     }
     if (!explicitPastEdit && await db.prepare('SELECT 1 FROM shift_locks WHERE employee_id = ? AND shift_date = ?').get(employee, date)) return [409, `${date}에 이미 입력한 근무는 확정되어 수정할 수 없습니다. 빈칸만 편집해 주세요.`]
-    const previous = await db.prepare('SELECT code FROM shifts WHERE employee_id = ? AND shift_date = ?').get(employee, date)
-    if ((previous?.code ?? '') === code) return
+    const previous = await db.prepare(`SELECT code, ${shiftWorkColumns} FROM shifts WHERE employee_id = ? AND shift_date = ?`).get(employee, date)
+    if ((previous?.code ?? '') === code && (code !== 'partTime' || (previous.start === start && previous.end === end && previous.breakMinutes === breakMinutes))) return
     await recordScheduleHistory(month, req.user.username, `${date} 근무 수정`)
     if (explicitPastEdit) {
       await db.prepare('DELETE FROM shift_locks WHERE employee_id = ? AND shift_date = ?').run(employee, date)
@@ -106,7 +113,10 @@ router.put('/api/shifts', requireAdmin, async (req, res) => {
       if (!remaining) await db.prepare('DELETE FROM locked_months WHERE month = ?').run(month)
     }
     if (code === '') await db.prepare('DELETE FROM shifts WHERE employee_id = ? AND shift_date = ?').run(employee, date)
-    else await db.prepare(`INSERT INTO shifts (employee_id, shift_date, code) VALUES (?, ?, ?) ON CONFLICT(employee_id, shift_date) DO UPDATE SET code = excluded.code, updated_at = CURRENT_TIMESTAMP`).run(employee, date, code)
+    else await db.prepare(`INSERT INTO shifts (employee_id, shift_date, code, work_start, work_end, break_minutes) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(employee_id, shift_date) DO UPDATE SET code = excluded.code, work_start = excluded.work_start,
+      work_end = excluded.work_end, break_minutes = excluded.break_minutes, updated_at = CURRENT_TIMESTAMP`)
+      .run(employee, date, code, code === 'partTime' ? start : null, code === 'partTime' ? end : null, code === 'partTime' ? breakMinutes : null)
     await invalidateConfirmed(month)
   })()
   if (failure) return res.status(failure[0]).json({ error: failure[1] })

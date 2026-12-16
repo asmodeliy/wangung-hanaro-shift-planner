@@ -1,10 +1,11 @@
+import { formatWorkMinutes, netWorkMinutes } from '../shared/work-time.mjs'
 import ExcelJS from 'exceljs'
 
 const weekdayNames = ['일', '월', '화', '수', '목', '금', '토']
-const shiftLabel = { open: '오', close: '마', full: '종', off: '휴' }
+const shiftLabel = { open: '오', close: '마', full: '종', off: '휴', partTime: '파' }
 // Same palette as the on-screen grid so a printout looks like the app.
 const fills = { open: 'FFD9F0E2', close: 'FFD8E8F5', full: 'FFF8E7B0' }
-const inks = { open: 'FF0A6B3C', close: 'FF1D5D8A', full: 'FF6A4A00', off: 'FF8A9A90' }
+const inks = { open: 'FF0A6B3C', close: 'FF1D5D8A', full: 'FF6A4A00', partTime: 'FF176449', off: 'FF8A9A90' }
 const thin = { style: 'thin', color: { argb: 'FFC9D6CD' } }
 const medium = { style: 'medium', color: { argb: 'FF7F9487' } }
 const allBorders = { top: thin, left: thin, bottom: thin, right: thin }
@@ -46,7 +47,7 @@ function addMonthSheet(workbook, { month, employees: rows, shifts, holidays = []
   const holidaySet = new Map(holidays.map(item => [item.date, item.name]))
   const nameOf = new Map(rows.map(employee => [employee.id, employee.name]))
   const showStoreDuties = hasAnyStoreDuty(days, storeDuties, nameOf)
-  const cellOf = new Map(shifts.map(shift => [`${shift.employeeId}:${shift.date}`, shift.code]))
+  const cellOf = new Map(shifts.map(shift => [`${shift.employeeId}:${shift.date}`, shift]))
   const firstDayColumn = 3
   const lastDayColumn = firstDayColumn + days.length - 1
   const totalColumns = ['휴무', '오픈', '마감']
@@ -72,6 +73,7 @@ function addMonthSheet(workbook, { month, employees: rows, shifts, holidays = []
   sheet.mergeCells(2, 1, 2, lastColumn)
   const subtitle = sheet.getCell(2, 1)
   subtitle.value = `오 오픈 · 마 마감 · 종 종일 · 휴 휴무${restTarget === null ? '' : `   |   직원별 기준 휴무 ${restTarget}일`}`
+  if (shifts.some(shift => shift.code === 'partTime')) subtitle.value += '   |   파트타임 칸은 휴게 차감 시간'
   if (actual) subtitle.value += '   |   실근무 수정 반영 · 나머지는 계획 기준'
   subtitle.font = { name: 'Malgun Gothic', size: 10, color: { argb: 'FF6C7F74' } }
   sheet.getRow(2).height = 18
@@ -126,19 +128,30 @@ function addMonthSheet(workbook, { month, employees: rows, shifts, holidays = []
     name.alignment = { vertical: 'middle', horizontal: 'left', indent: 1 }
     name.border = allBorders
     const kind = row.getCell(2)
-    kind.value = employee.employmentType === '계약직' ? '계약직' : '일반직'
+    kind.value = employee.dutyType === 'partTime' ? '파트타임' : employee.employmentType === '계약직' ? '계약직' : '일반직'
     kind.font = { name: 'Malgun Gothic', size: 9, color: { argb: 'FF6C7F74' } }
     kind.alignment = { vertical: 'middle', horizontal: 'center' }
     kind.border = allBorders
-    const counts = { off: 0, open: 0, close: 0 }
+    const counts = { off: 0, open: 0, close: 0, minutes: 0 }
     days.forEach((day, index) => {
       const cell = row.getCell(firstDayColumn + index)
-      const code = cellOf.get(`${employee.id}:${day.date}`)
+      const shift = cellOf.get(`${employee.id}:${day.date}`)
+      const code = shift?.code
       cell.alignment = { vertical: 'middle', horizontal: 'center' }
       cell.border = { ...allBorders, left: day.weekday === 1 ? medium : thin }
       const offDay = day.weekday === 0 || day.weekday === 6 || holidaySet.has(day.date)
       if (code) {
         cell.value = shiftLabel[code]
+        if (code === 'partTime') {
+          const minutes = netWorkMinutes(shift.start, shift.end, shift.breakMinutes)
+          if (minutes !== null) {
+            counts.minutes += minutes
+            cell.value = minutes / 1440
+            cell.alignment = { ...cell.alignment, shrinkToFit: true }
+            cell.numFmt = '[h]:mm'
+            cell.note = `${shift.start}–${shift.end} · 휴게 ${shift.breakMinutes}분`
+          }
+        }
         cell.font = { name: 'Malgun Gothic', size: 10, bold: code !== 'off', color: { argb: inks[code] } }
         if (fills[code]) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: fills[code] } }
         else if (offDay) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF6F8F6' } }
@@ -147,6 +160,18 @@ function addMonthSheet(workbook, { month, employees: rows, shifts, holidays = []
         if (code === 'close' || code === 'full') counts.close++
       } else if (offDay) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF6F8F6' } }
     })
+    if (employee.dutyType === 'partTime') {
+      sheet.mergeCells(rowNumber, lastDayColumn + 1, rowNumber, lastColumn)
+      const total = row.getCell(lastDayColumn + 1)
+      const start = row.getCell(firstDayColumn).address
+      const end = row.getCell(lastDayColumn).address
+      total.value = { formula: `SUM(${start}:${end})`, result: counts.minutes / 1440 }
+      total.numFmt = '"실근로 " [h]:mm'
+      total.font = { name: 'Malgun Gothic', size: 10, bold: true }
+      total.alignment = { vertical: 'middle', horizontal: 'center' }
+      total.border = allBorders
+      return
+    }
     for (const [index, key] of ['off', 'open', 'close'].entries()) {
       const cell = row.getCell(lastDayColumn + 1 + index)
       cell.value = counts[key]
@@ -169,7 +194,7 @@ function addMonthSheet(workbook, { month, employees: rows, shifts, holidays = []
   countLabel.border = allBorders
   days.forEach((day, index) => {
     const cell = countRow.getCell(firstDayColumn + index)
-    const working = rows.filter(employee => ['open', 'close', 'full'].includes(cellOf.get(`${employee.id}:${day.date}`))).length
+    const working = rows.filter(employee => ['open', 'close', 'full', 'partTime'].includes(cellOf.get(`${employee.id}:${day.date}`)?.code)).length
     cell.value = working
     cell.font = { name: 'Malgun Gothic', size: 10, bold: true }
     cell.alignment = { vertical: 'middle', horizontal: 'center' }
@@ -226,7 +251,7 @@ function addMonthSheet(workbook, { month, employees: rows, shifts, holidays = []
 }
 
 
-const calendarNames = { open: '오픈', close: '마감', full: '종일', off: '휴무' }
+const calendarNames = { open: '오픈', close: '마감', full: '종일', off: '휴무', partTime: '파트' }
 
 /** Calendar layout: seven columns, one row per week, each day lists who opens, closes, works all day and rests. */
 function addCalendarSheet(workbook, { month, employees, shifts, holidays = [], storeDuties = {}, restTarget = null, actual = false }, timeRows) {
@@ -235,11 +260,12 @@ function addCalendarSheet(workbook, { month, employees, shifts, holidays = [], s
   const holidaySet = new Map(holidays.map(item => [item.date, item.name]))
   const nameOf = new Map(employees.map(employee => [employee.id, employee.name]))
   const showStoreDuties = hasAnyStoreDuty(days, storeDuties, nameOf)
+  const timeOf = new Map(shifts.filter(shift => shift.code === 'partTime').map(shift => [`${shift.employeeId}:${shift.date}`, shift]))
   const order = new Map(employees.map((employee, index) => [employee.id, index]))
   const byDate = new Map()
   for (const shift of shifts) {
     if (!nameOf.has(shift.employeeId)) continue
-    const entry = byDate.get(shift.date) ?? { open: [], close: [], full: [], off: [] }
+    const entry = byDate.get(shift.date) ?? { open: [], close: [], full: [], off: [], partTime: [] }
     entry[shift.code]?.push(shift.employeeId)
     byDate.set(shift.date, entry)
   }
@@ -291,11 +317,15 @@ function addCalendarSheet(workbook, { month, employees, shifts, holidays = [], s
       richText.push({ text: '\n당번  ', font: { name: 'Malgun Gothic', size: 9, bold: true, color: { argb: 'FF075B39' } } })
       richText.push({ text: dutyText, font: { name: 'Malgun Gothic', size: 9, bold: true, color: { argb: 'FF22362E' } } })
     }
-    if (entry) for (const code of ['open', 'close', 'full', 'off']) {
+    if (entry) for (const code of ['open', 'close', 'full', 'partTime', 'off']) {
       const ids = [...entry[code]].sort((a, b) => order.get(a) - order.get(b))
       if (!ids.length) continue
       richText.push({ text: `\n${calendarNames[code]}  `, font: { name: 'Malgun Gothic', size: 9, bold: true, color: { argb: inks[code] } } })
-      richText.push({ text: ids.map(id => nameOf.get(id)).join(' '), font: { name: 'Malgun Gothic', size: 9, color: { argb: code === 'off' ? 'FF6C7F74' : 'FF22362E' } } })
+      richText.push({ text: ids.map(id => {
+        const shift = timeOf.get(`${id}:${day.date}`)
+        if (!shift) return nameOf.get(id)
+        return `${nameOf.get(id)} ${formatWorkMinutes(netWorkMinutes(shift.start, shift.end, shift.breakMinutes))}`
+      }).join(' '), font: { name: 'Malgun Gothic', size: 9, color: { argb: code === 'off' ? 'FF6C7F74' : 'FF22362E' } } })
     }
     cell.value = { richText }
     if (day.weekday === 0 || day.weekday === 6 || holidaySet.has(day.date)) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFAFBFA' } }

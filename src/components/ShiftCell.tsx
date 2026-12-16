@@ -1,3 +1,4 @@
+import { formatWorkMinutes, netWorkMinutes } from '../../shared/work-time.mjs'
 import { useContext } from 'react'
 import type { AppState } from '../hooks/useApp'
 import { MarkContext, markKey } from '../lib/marks'
@@ -9,20 +10,22 @@ import { getTodayKey, isLockedDate, shiftHours, shiftShort, shiftText } from '..
 export function cellState(app: AppState, employee: Employee, date: string) {
   const key = `${employee.id}:${date}`
   const shift = app.shiftMap.get(key)
-  const request = app.requests.find(item => item.employeeId === employee.id && item.date === date && item.status !== 'rejected')
+  const request = app.requestMap.get(key)
   const pastLocked = isLockedDate(date, app.settings)
   const explicitPastEdit = date < getTodayKey() && app.settings.editablePastShiftDates.includes(date)
   const pinned = Boolean(shift?.locked && !explicitPastEdit)
   const label = shift ? shiftText[shift.code] : '미정'
   const change = app.actualChangeMap.get(key)
   const hours = shiftHours(employee, shift, app.settings, app.isAdmin)
+  const netMinutes = shift?.code === 'partTime' ? netWorkMinutes(shift.start, shift.end, shift.breakMinutes) : null
   const description = [
     change ? `계획 ${label} → 실근무 ${shiftText[change.code]}` : label,
     hours && `${hours.start}–${hours.end}`,
+    netMinutes !== null && `휴게 ${shift?.breakMinutes}분 · 실근로 ${formatWorkMinutes(netMinutes)}`,
     request && `희망휴무 ${request.status === 'approved' ? '승인' : '신청'}`,
     pinned ? '고정됨 · 해제 후 수정' : pastLocked ? '지난 날짜 · 수정 잠금' : null,
   ].filter(Boolean).join(' · ')
-  return { shift, request, change, hours, label, description, pinned, frozen: pastLocked || pinned, canPin: app.isAdmin && Boolean(shift) && !pastLocked }
+  return { shift, request, change, hours, netMinutes, label, description, pinned, frozen: pastLocked || pinned, canPin: app.isAdmin && Boolean(shift) && !pastLocked }
 }
 
 export function PinButton({ app, employee, date }: { app: AppState; employee: Employee; date: string }) {
@@ -40,7 +43,7 @@ export function PinButton({ app, employee, date }: { app: AppState; employee: Em
 }
 
 export function ShiftCell({ app, employee, date, showHours = false, compact = false }: { app: AppState; employee: Employee; date: string; showHours?: boolean; compact?: boolean }) {
-  const { shift, request, change, hours, label, description, frozen } = cellState(app, employee, date)
+  const { shift, request, change, hours, netMinutes, label, description, frozen } = cellState(app, employee, date)
   const approved = request?.status === 'approved'
   const { marking, picked, toggle, reported } = useContext(MarkContext)
   const key = markKey(employee.id, date)
@@ -54,12 +57,12 @@ export function ShiftCell({ app, employee, date, showHours = false, compact = fa
       title={reports ? `${description}\n접수됨: ${reports.join(', ')}` : description}
       aria-pressed={marking ? marked : undefined}
       aria-label={`${employee.name} ${date} ${description}${reports ? ' · 의견 접수됨' : ''}`}
-      onClick={() => { if (marking) toggle(employee.id, date); else void app.saveShift(employee.id, date, app.cycleShift(employee.id, date)) }}
+      onClick={() => { if (marking) toggle(employee.id, date); else app.editShift(employee.id, date) }}
     >
       <span>{change
         ? compact ? `${shift ? shiftShort[shift.code] : '·'}→${shiftShort[change.code]}` : `${label} → ${shiftText[change.code]}`
         : shift ? (compact ? shiftShort[shift.code] : label) : '·'}</span>
-      {showHours && hours && <small>{hours.start}–{hours.end}</small>}
+      {showHours && hours && <small>{hours.start}–{hours.end}{netMinutes !== null ? ` · ${formatWorkMinutes(netMinutes)}` : ''}</small>}
       {request && <i className="chip-dot" aria-hidden="true"/>}
     </button>
     <PinButton app={app} employee={employee} date={date}/>

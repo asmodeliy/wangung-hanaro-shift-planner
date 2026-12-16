@@ -8,7 +8,8 @@ import { Modal } from './ui/Modal'
 
 /** 자동 편성 대안을 월 표로 비교한 뒤 적용한다. */
 export function OptionsDialog({ app }: { app: AppState }) {
-  const { scheduleOptions: result, setScheduleOptions, activeEmployees, generating, applying, findMoreOptions, applyScheduleOption } = app
+  const activeEmployees = app.activeEmployees.filter(employee => employee.dutyType !== 'partTime')
+  const { scheduleOptions: result, setScheduleOptions, generating, applying, findMoreOptions, applyScheduleOption } = app
   const [selectedId, setSelectedId] = useState<number | null>(null)
   if (!result) return null
   const selected = result.options.find(option => option.id === selectedId) ?? result.options[0]

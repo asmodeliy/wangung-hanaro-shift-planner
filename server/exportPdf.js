@@ -1,12 +1,13 @@
+import { formatWorkMinutes, netWorkMinutes } from '../shared/work-time.mjs'
 import PDFDocument from 'pdfkit'
 import { fileURLToPath } from 'node:url'
 
 const fontPath = fileURLToPath(new URL('./fonts/NotoSansKR-Regular.ttf', import.meta.url))
 const weekdayNames = ['일', '월', '화', '수', '목', '금', '토']
-const shiftLabel = { open: '오', close: '마', full: '종', off: '휴' }
-const shiftName = { open: '오픈', close: '마감', full: '종일', off: '휴무' }
+const shiftLabel = { open: '오', close: '마', full: '종', off: '휴', partTime: '파' }
+const shiftName = { open: '오픈', close: '마감', full: '종일', off: '휴무', partTime: '파트' }
 const fills = { open: '#d9f0e2', close: '#d8e8f5', full: '#f8e7b0' }
-const inks = { open: '#0a6b3c', close: '#1d5d8a', full: '#6a4a00', off: '#8a9a90' }
+const inks = { open: '#0a6b3c', close: '#1d5d8a', full: '#6a4a00', partTime: '#176449', off: '#8a9a90' }
 const palette = { ink: '#22362e', muted: '#6c7f74', line: '#9fb1a5', soft: '#f1f5f2', sun: '#ad5044', sunBg: '#fbece8', sat: '#276f9c', satBg: '#e8f1f7', green: '#075b39', greenSoft: '#e6f3ec' }
 // A4 landscape expressed directly in points. The page is created landscape, never rotated, so the content is always upright.
 const PAGE = { width: 841.89, height: 595.28, margin: 28 }
@@ -72,7 +73,7 @@ function drawTablePage(doc, data, timeRows) {
   const days = monthDays(month)
   const holidaySet = new Map(holidays.map(item => [item.date, item.name]))
   const nameOf = new Map(rows.map(employee => [employee.id, employee.name]))
-  const cells = new Map(shifts.map(shift => [`${shift.employeeId}:${shift.date}`, shift.code]))
+  const cells = new Map(shifts.map(shift => [`${shift.employeeId}:${shift.date}`, shift]))
   const showStoreDuties = hasAnyStoreDuty(days, storeDuties, nameOf)
   drawHeading(doc, month, `오 오픈 · 마 마감 · 종 종일 · 휴 휴무${restTarget === null ? '' : `   |   직원별 기준 휴무 ${restTarget}일`}`, actual)
 
@@ -106,19 +107,30 @@ function drawTablePage(doc, data, timeRows) {
     cell(doc, left, y, nameW, rowH)
     drawText(doc, employee.name, left + 5, y, nameW - 6, { size: 9, bold: true, align: 'left', height: rowH })
     cell(doc, left + nameW, y, kindW, rowH)
-    drawText(doc, employee.employmentType === '계약직' ? '계약직' : '일반직', left + nameW, y, kindW, { size: 7, color: palette.muted, height: rowH })
-    const counts = { off: 0, open: 0, close: 0 }
+    drawText(doc, employee.dutyType === 'partTime' ? '파트타임' : employee.employmentType === '계약직' ? '계약직' : '일반직', left + nameW, y, kindW, { size: 7, color: palette.muted, height: rowH })
+    const counts = { off: 0, open: 0, close: 0, minutes: 0 }
     days.forEach((day, index) => {
       const x = left + nameW + kindW + index * dayW
-      const code = cells.get(`${employee.id}:${day.date}`)
+      const shift = cells.get(`${employee.id}:${day.date}`)
+      const code = shift?.code
       const tone = tonesFor(day, holidaySet)
       cell(doc, x, y, dayW, rowH, { fill: code && fills[code] ? fills[code] : tone.weekend ? '#f6f8f6' : null })
       if (day.weekday === 1) doc.lineWidth(1.1).moveTo(x, y).lineTo(x, y + rowH).stroke('#5f7367')
-      if (code) drawText(doc, shiftLabel[code], x, y, dayW, { size: 8.5, color: inks[code], bold: code !== 'off', height: rowH })
+      if (code) {
+        const minutes = code === 'partTime' ? netWorkMinutes(shift.start, shift.end, shift.breakMinutes) : null
+        counts.minutes += minutes ?? 0
+        const label = minutes === null ? shiftLabel[code] : `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`
+        drawText(doc, label, x, y, dayW, { size: minutes === null ? 8.5 : 6.5, color: inks[code], bold: code !== 'off', height: rowH })
+      }
       if (code === 'off') counts.off++
       if (code === 'open' || code === 'full') counts.open++
       if (code === 'close' || code === 'full') counts.close++
     })
+    if (employee.dutyType === 'partTime') {
+      cell(doc, totalsX, y, totalW * 3, rowH)
+      drawText(doc, `실근로 ${formatWorkMinutes(counts.minutes)}`, totalsX, y, totalW * 3, { size: 7, bold: true, height: rowH })
+      return
+    }
     ;['off', 'open', 'close'].forEach((key, index) => {
       const x = totalsX + index * totalW
       cell(doc, x, y, totalW, rowH)
@@ -133,7 +145,7 @@ function drawTablePage(doc, data, timeRows) {
   drawText(doc, '출근 인원', left, countY, nameW + kindW, { size: 8.5, bold: true, height: rowH })
   days.forEach((day, index) => {
     const x = left + nameW + kindW + index * dayW
-    const working = rows.filter(employee => ['open', 'close', 'full'].includes(cells.get(`${employee.id}:${day.date}`))).length
+    const working = rows.filter(employee => ['open', 'close', 'full', 'partTime'].includes(cells.get(`${employee.id}:${day.date}`)?.code)).length
     cell(doc, x, countY, dayW, rowH, { fill: palette.greenSoft })
     drawText(doc, working, x, countY, dayW, { size: 8.5, bold: true, height: rowH })
   })
@@ -154,7 +166,9 @@ function drawTablePage(doc, data, timeRows) {
       })
     })
   }
-  drawLegend(doc, timeRows, countY + rowH + dutyRowH * 2 + 10)
+  const legendY = countY + rowH + dutyRowH * 2 + 10
+  drawLegend(doc, timeRows, legendY)
+  if (shifts.some(shift => shift.code === 'partTime')) drawText(doc, '파트타임 칸: 휴게를 뺀 시간:분', PAGE.margin, legendY + 10, 400, { size: 7.5, align: 'left' })
 }
 
 function drawCalendarPage(doc, data, timeRows) {
@@ -162,11 +176,12 @@ function drawCalendarPage(doc, data, timeRows) {
   const days = monthDays(month)
   const holidaySet = new Map(holidays.map(item => [item.date, item.name]))
   const byDate = new Map()
+  const timeOf = new Map(shifts.filter(shift => shift.code === 'partTime').map(shift => [`${shift.employeeId}:${shift.date}`, shift]))
   const order = new Map(employees.map((employee, index) => [employee.id, index]))
   const nameOf = new Map(employees.map(employee => [employee.id, employee.name]))
   for (const shift of shifts) {
     if (!nameOf.has(shift.employeeId)) continue
-    const entry = byDate.get(shift.date) ?? { open: [], close: [], full: [], off: [] }
+    const entry = byDate.get(shift.date) ?? { open: [], close: [], full: [], off: [], partTime: [] }
     entry[shift.code]?.push(shift.employeeId)
     byDate.set(shift.date, entry)
   }
@@ -211,10 +226,14 @@ function drawCalendarPage(doc, data, timeRows) {
     }
     const entry = byDate.get(day.date)
     if (!entry) return
-    for (const code of ['open', 'close', 'full', 'off']) {
+    for (const code of ['open', 'close', 'full', 'partTime', 'off']) {
       const ids = [...entry[code]].sort((a, b) => order.get(a) - order.get(b))
       if (!ids.length) continue
-      const names = ids.map(id => nameOf.get(id)).join(' ')
+      const names = ids.map(id => {
+        const shift = timeOf.get(`${id}:${day.date}`)
+        if (!shift) return nameOf.get(id)
+        return `${nameOf.get(id)} ${formatWorkMinutes(netWorkMinutes(shift.start, shift.end, shift.breakMinutes))}`
+      }).join(' ')
       const width = cellW - 34
       doc.font('kr').fontSize(7.2)
       const height = Math.max(10, doc.heightOfString(names, { width }))

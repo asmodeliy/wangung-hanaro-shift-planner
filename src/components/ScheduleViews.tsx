@@ -1,4 +1,5 @@
 import { useContext } from 'react'
+import { formatWorkMinutes, netWorkMinutes } from '../../shared/work-time.mjs'
 import type { AppState } from '../hooks/useApp'
 import { MarkContext, markKey } from '../lib/marks'
 import { Icon } from './Icon'
@@ -13,7 +14,7 @@ function StaffName({ employee, own }: { employee: Employee; own: boolean }) {
   return <span className={`staff ${employee.employmentType === '계약직' ? 'is-contract' : ''}`} title={employee.employmentType ? `${employee.name} · ${employmentLabel(employee)}` : employee.name}>
     <span className="staff-name"><b>{employee.name}</b>{own && <em>나</em>}</span>
     <span className="staff-meta">
-      {employee.employmentType && <small>{employmentLabel(employee)}</small>}
+      {employee.dutyType === 'partTime' ? <small>파트타이머</small> : employee.employmentType && <small>{employmentLabel(employee)}</small>}
       {employee.produceQualified && <i>농산</i>}
       {employee.produceBackup && <i>대직</i>}
     </span>
@@ -21,9 +22,10 @@ function StaffName({ employee, own }: { employee: Employee; own: boolean }) {
 }
 
 function totalsFor(app: AppState, employee: Employee) {
-  const row = { rest: 0, open: 0, close: 0 }
+  const row = { rest: 0, open: 0, close: 0, minutes: 0 }
   for (const shift of app.shifts) {
     if (shift.employeeId !== employee.id) continue
+    if (shift.code === 'partTime') row.minutes += netWorkMinutes(shift.start, shift.end, shift.breakMinutes) ?? 0
     if (shift.code === 'off') row.rest++
     if (shift.code === 'open' || shift.code === 'full') row.open++
     if (shift.code === 'close' || shift.code === 'full') row.close++
@@ -34,6 +36,7 @@ function totalsFor(app: AppState, employee: Employee) {
 function TotalsCell({ app, employee }: { app: AppState; employee: Employee }) {
   const stat = app.employeeStats.get(employee.id)
   const row = totalsFor(app, employee)
+  if (employee.dutyType === 'partTime') return <td className="grid-total totals" title="점심·휴게시간을 뺀 월 실근로 합계"><b>{formatWorkMinutes(row.minutes)}</b></td>
   const mismatch = app.isAdmin && row.rest !== app.restTarget
   const detail = `휴무 ${row.rest}일${app.isAdmin ? ` (기준 ${app.restTarget}일)` : ''} · 오픈 ${row.open} · 마감 ${row.close}${app.isAdmin ? ` · 주말 근무 ${stat?.weekendWork ?? 0}회 · 최장 ${stat?.longestConsecutive ?? 0}일 연속` : ''}`
   return <td className={`grid-total totals ${mismatch ? 'is-mismatch' : ''}`} title={detail}>
@@ -128,6 +131,7 @@ export function MonthTable({ app }: { app: AppState }) {
 /** 한 주 보기: 근무시간과 날짜별 인원 현황. */
 export function WeekTable({ app }: { app: AppState }) {
   const ops = app.settings.operations
+  const scheduledStaff = new Set(app.activeEmployees.filter(person => person.dutyType !== 'partTime').map(person => person.id))
   return <div className="grid-scroll" tabIndex={0} role="region" aria-label="주간 근무표">
     <table className="grid grid-week">
       <thead><tr>
@@ -136,7 +140,8 @@ export function WeekTable({ app }: { app: AppState }) {
           // 다른 달에 속한 칸도 요일은 보여 준다. (주는 월요일부터)
           if (!slot) return <th key={`blank-${column}`} className="grid-day is-blank"><span>{weekdays[(column + 1) % 7]}</span><small>다른 달</small></th>
           const holiday = slot.d.getDay() === 0 || slot.d.getDay() === 6 || app.holidayMap.has(slot.date)
-          const onDay = app.shifts.filter(shift => shift.date === slot.date)
+          const onDay = app.shifts.filter(shift => shift.date === slot.date && scheduledStaff.has(shift.employeeId) && shift.code !== 'partTime')
+          const partTimeCount = app.activeEmployees.filter(person => app.shiftMap.get(`${person.id}:${slot.date}`)?.code === 'partTime').length
           const count = (code: 'open' | 'close') => onDay.filter(shift => shift.code === code || shift.code === 'full').length
           const target = ops.staffingMode === 'employmentType'
             ? (holiday ? ops.weekendRegularTarget + ops.weekendContractTarget : ops.weekdayRegularTarget + ops.weekdayContractTarget)
@@ -148,6 +153,7 @@ export function WeekTable({ app }: { app: AppState }) {
             {app.isAdmin && (ops.fixShiftStaffing
               ? fixed.map(([label, have, need]) => <small key={label} className={have !== need ? 'is-short' : ''}>{label} {have}/{need}</small>)
               : <small className={assigned < target ? 'is-short' : ''}>출근 {assigned}/{target}</small>)}
+            {partTimeCount > 0 && <small>파트타임 {partTimeCount}명</small>}
           </th>
         })}
         <th className="grid-total" scope="col">월 합계</th>
@@ -177,8 +183,7 @@ export function MonthCalendar({ app }: { app: AppState }) {
       {app.monthSlots.map(slot => {
         const holiday = app.holidayMap.get(slot.date)
         const count = app.notices.filter(item => item.date === slot.date).length
-        const hasFull = app.activeEmployees.some(employee => app.shiftMap.get(`${employee.id}:${slot.date}`)?.code === 'full')
-        const groups = (['open', 'close', 'full', 'off'] as const).filter(code => code !== 'full' || hasFull)
+        const groups = (['open', 'close', 'full', 'partTime', 'off'] as const).filter(code => code === 'open' || code === 'close' || code === 'off' || app.activeEmployees.some(employee => app.shiftMap.get(`${employee.id}:${slot.date}`)?.code === code))
         return <article key={slot.date} className={`calendar-day ${count ? 'has-warning' : ''}`}>
           <header><b className={dayTone(slot.d.getDay(), Boolean(holiday))}>{slot.day}</b>{holiday && <span>{holiday}</span>}{count > 0 && <small>확인 {count}</small>}</header>
           <DutyRows app={app} date={slot.date} day={slot.day}/>
@@ -219,10 +224,10 @@ export function DayCards({ app }: { app: AppState }) {
           const key = markKey(employee.id, slot.date)
           return <li key={employee.id} className={[own && 'is-own', picked.has(key) && 'is-marked', reported.has(key) && 'is-reported'].filter(Boolean).join(' ')}>
             <button type="button" className="day-row" disabled={!marking && (!app.isAdmin || state.frozen)} aria-pressed={marking ? picked.has(key) : undefined} aria-label={`${employee.name} ${slot.date} ${state.description}`}
-              onClick={() => { if (marking) toggle(employee.id, slot.date); else void app.saveShift(employee.id, slot.date, app.cycleShift(employee.id, slot.date)) }}>
+              onClick={() => { if (marking) toggle(employee.id, slot.date); else app.editShift(employee.id, slot.date) }}>
               <span className="day-row-name">{employee.name}{own && <em>나</em>}{state.request && <i className="chip-dot" title="희망휴무"/>}</span>
               {state.change && <small className="day-row-change">실근무 {shiftText[state.change.code]}</small>}
-              <span className={`tag ${state.shift ? `tag-${state.shift.code}` : 'tag-empty'}`}>{state.label}{state.hours && <small>{state.hours.start}–{state.hours.end}</small>}</span>
+              <span className={`tag ${state.shift ? `tag-${state.shift.code}` : 'tag-empty'}`}>{state.label}{state.hours && <small>{state.hours.start}–{state.hours.end}{state.netMinutes !== null ? ` · ${formatWorkMinutes(state.netMinutes)}` : ''}</small>}</span>
             </button>
             <span className="day-pin"><PinButton app={app} employee={employee} date={slot.date}/></span>
           </li>
