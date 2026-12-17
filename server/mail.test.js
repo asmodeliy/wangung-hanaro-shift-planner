@@ -21,10 +21,12 @@ test('AgentMail 설정이 있으면 AgentMail API로 보낸다', async t => {
   t.after(() => { delete process.env.AGENTMAIL_API_KEY; delete process.env.AGENTMAIL_INBOX_ID })
   const calls = []
   t.mock.method(globalThis, 'fetch', async (url, options) => { calls.push({ url, options }); return new Response('{}', { status: calls.length === 1 ? 200 : 401 }) })
-  await sendMail({ to: 'a@example.com', replyTo: 'b@example.com', subject: '제목', text: '본문', attachments: [{ filename: 'a.png', contentType: 'image/png', content: Buffer.from('x') }] })
+  await sendMail({ to: 'a@example.com', bcc: 'copy@example.com', replyTo: 'b@example.com', subject: '제목', text: '본문', attachments: [{ filename: 'a.png', contentType: 'image/png', content: Buffer.from('x') }] })
   assert.equal(calls[0].url, 'https://api.agentmail.to/v0/inboxes/bot%40agentmail.to/messages/send')
   assert.equal(calls[0].options.headers.Authorization, 'Bearer test-key')
   const body = JSON.parse(calls[0].options.body)
+  assert.deepEqual(body.bcc, ['copy@example.com'])
   assert.deepEqual([body.to, body.reply_to, body.attachments[0].content], ['a@example.com', 'b@example.com', 'eA=='])
   await assert.rejects(() => sendMail({ to: 'a@example.com', subject: 's', text: 't' }), { responseCode: 401 })
+  assert.equal('bcc' in JSON.parse(calls[1].options.body), false)
 })

@@ -35,6 +35,7 @@ npm start
 | `AGENTMAIL_API_KEY`, `AGENTMAIL_INBOX_ID` | 둘 다 있으면 [AgentMail](https://docs.agentmail.to)로 발송 |
 | `GMAIL_USER`, `GMAIL_APP_PASSWORD` | AgentMail이 없을 때 Gmail로 발송 |
 | `FEEDBACK_TO_EMAIL` | 의견을 받을 주소 (AgentMail 수신함 주소 가능) |
+| `FEEDBACK_BCC_EMAIL` | 새 피드백 접수 메일의 숨은 참조 주소 (선택, 답변 메일에는 적용하지 않음) |
 | `FEEDBACK_SIGNING_SECRET` | 의견 메일에 서명을 붙여, 앱이 보낸 것인지 확인 |
 
 `npm run setup:agentmail`을 실행하면 수신함 선택, 송수신 시험, Vercel Production 환경 변수 등록까지 한 번에 합니다.

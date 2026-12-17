@@ -8,13 +8,14 @@ export const mailSender = () => process.env.GMAIL_USER || 'rillerosion@gmail.com
 export const mailConfigured = () => dryRun() || useAgentMail() || Boolean(process.env.GMAIL_APP_PASSWORD)
 
 /** AgentMail 설정이 있으면 AgentMail로, 없으면 Gmail로 보낸다. */
-export async function sendMail({ to, replyTo, subject, text, html, attachments = [] }) {
+export async function sendMail({ to, bcc, replyTo, subject, text, html, attachments = [] }) {
   if (!dryRun() && useAgentMail()) {
     const response = await fetch(`${agentMailBase}/inboxes/${encodeURIComponent(process.env.AGENTMAIL_INBOX_ID)}/messages/send`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${process.env.AGENTMAIL_API_KEY}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         to, subject, text, html,
+        ...(bcc ? { bcc: [bcc] } : {}),
         ...(replyTo ? { reply_to: replyTo } : {}),
         ...(attachments.length ? { attachments: attachments.map(file => ({ filename: file.filename, content_type: file.contentType, content: file.content.toString('base64') })) } : {}),
       }),
@@ -34,7 +35,7 @@ export async function sendMail({ to, replyTo, subject, text, html, attachments =
         disableFileAccess: true,
         disableUrlAccess: true,
       }
-  await nodemailer.createTransport(transport).sendMail({ from: `왕궁농협 하나로마트 근무표 <${mailSender()}>`, to, replyTo, subject, text, html, attachments })
+  await nodemailer.createTransport(transport).sendMail({ from: `왕궁농협 하나로마트 근무표 <${mailSender()}>`, to, bcc, replyTo, subject, text, html, attachments })
 }
 
 /** 사용자에게 보여 줄 발송 실패 사유. 자세한 내용은 서버 로그에만 남긴다. */

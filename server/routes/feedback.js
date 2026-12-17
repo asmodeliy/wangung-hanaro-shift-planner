@@ -115,6 +115,7 @@ router.post('/api/feedback', readUpload, async (req, res) => {
     try {
       await sendMail({
         to: process.env.FEEDBACK_TO_EMAIL || mailSender(),
+        bcc: process.env.FEEDBACK_BCC_EMAIL?.trim() || undefined,
         replyTo: fields.replyEmail,
         subject: `[${typeName(fields.category)}] ${fields.title}`,
         text: [`유형: ${typeName(fields.category)}`, `화면: ${pages[fields.page]}`, `위치: ${location}`, `작성자: ${author}`, `답변 메일: ${fields.replyEmail}`, '', fields.description, ...report, ...signed].join('\n'),
