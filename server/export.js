@@ -1,3 +1,4 @@
+import { dutyExportRows } from './store-duty.js'
 import { formatWorkMinutes, netWorkMinutes } from '../shared/work-time.mjs'
 import ExcelJS from 'exceljs'
 
@@ -20,12 +21,6 @@ function monthDays(month) {
   })
 }
 
-function hasAnyStoreDuty(days, storeDuties, nameOf) {
-  return days.some(day => {
-    const duty = storeDuties[day.date]
-    return Boolean((duty?.morning != null && nameOf.has(duty.morning)) || (duty?.afternoon != null && nameOf.has(duty.afternoon)))
-  })
-}
 
 /**
  * Build one workbook with one worksheet per month.
@@ -46,7 +41,7 @@ function addMonthSheet(workbook, { month, employees: rows, shifts, holidays = []
   const days = monthDays(month)
   const holidaySet = new Map(holidays.map(item => [item.date, item.name]))
   const nameOf = new Map(rows.map(employee => [employee.id, employee.name]))
-  const showStoreDuties = hasAnyStoreDuty(days, storeDuties, nameOf)
+  const dutyRows = dutyExportRows(days, storeDuties, nameOf)
   const cellOf = new Map(shifts.map(shift => [`${shift.employeeId}:${shift.date}`, shift]))
   const firstDayColumn = 3
   const lastDayColumn = firstDayColumn + days.length - 1
@@ -203,8 +198,8 @@ function addMonthSheet(workbook, { month, employees: rows, shifts, holidays = []
   })
 
   // Store duty rows.
-  if (showStoreDuties) {
-    [['morning', '오전 당번'], ['afternoon', '오후 당번']].forEach(([period, label], periodIndex) => {
+  if (dutyRows.length) {
+    dutyRows.forEach(([period, label], periodIndex) => {
       const dutyRowIndex = 6 + rows.length + periodIndex
       const dutyRow = sheet.getRow(dutyRowIndex)
       dutyRow.height = 38
@@ -231,7 +226,7 @@ function addMonthSheet(workbook, { month, employees: rows, shifts, holidays = []
   }
 
   // Legend with working hours.
-  const lastDataRow = 5 + rows.length + (showStoreDuties ? 2 : 0)
+  const lastDataRow = 5 + rows.length + dutyRows.length
   let legendRow = lastDataRow + 2
   if (timeRows.length) {
     sheet.mergeCells(legendRow, 1, legendRow, lastColumn)
@@ -259,7 +254,7 @@ function addCalendarSheet(workbook, { month, employees, shifts, holidays = [], s
   const days = monthDays(month)
   const holidaySet = new Map(holidays.map(item => [item.date, item.name]))
   const nameOf = new Map(employees.map(employee => [employee.id, employee.name]))
-  const showStoreDuties = hasAnyStoreDuty(days, storeDuties, nameOf)
+  const dutyRows = dutyExportRows(days, storeDuties, nameOf)
   const timeOf = new Map(shifts.filter(shift => shift.code === 'partTime').map(shift => [`${shift.employeeId}:${shift.date}`, shift]))
   const order = new Map(employees.map((employee, index) => [employee.id, index]))
   const byDate = new Map()
@@ -295,7 +290,7 @@ function addCalendarSheet(workbook, { month, employees, shifts, holidays = [], s
     cell.border = allBorders
   })
   const weekCount = Math.ceil((days[0].weekday + days.length) / 7)
-  for (let week = 0; week < weekCount; week++) sheet.getRow(4 + week).height = showStoreDuties ? 110 : 96
+  for (let week = 0; week < weekCount; week++) sheet.getRow(4 + week).height = dutyRows.some(([key]) => key === 'composeRelief') ? 135 : dutyRows.length ? 110 : 96
   for (let column = 1; column <= 7; column++) for (let week = 0; week < weekCount; week++) {
     const cell = sheet.getCell(4 + week, column)
     cell.border = allBorders
@@ -317,6 +312,8 @@ function addCalendarSheet(workbook, { month, employees, shifts, holidays = [], s
       richText.push({ text: '\n당번  ', font: { name: 'Malgun Gothic', size: 9, bold: true, color: { argb: 'FF075B39' } } })
       richText.push({ text: dutyText, font: { name: 'Malgun Gothic', size: 9, bold: true, color: { argb: 'FF22362E' } } })
     }
+    const relief = nameOf.get(duty?.composeRelief)
+    if (relief) richText.push({ text: `\n컴포즈 교대  ${relief}`, font: { name: 'Malgun Gothic', size: 9, bold: true, color: { argb: 'FF075B39' } } })
     if (entry) for (const code of ['open', 'close', 'full', 'partTime', 'off']) {
       const ids = [...entry[code]].sort((a, b) => order.get(a) - order.get(b))
       if (!ids.length) continue

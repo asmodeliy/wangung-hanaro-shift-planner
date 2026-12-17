@@ -47,23 +47,26 @@ function TotalsCell({ app, employee }: { app: AppState; employee: Employee }) {
   </td>
 }
 
-/** 오전·오후 매장 당번 두 줄. 당일 해당 시간대에 일하는 직원만 고를 수 있다. */
+/** 오전·오후 매장 당번과 컴포즈 교대자. 당일 해당 시간대에 일하는 직원만 고를 수 있다. */
 function DutyRows({ app, date, day }: { app: AppState; date: string; day: number }) {
   // 당번 데이터는 관리자에게만 내려온다. 직원에게 '미정'으로 잘못 보이지 않게 숨긴다.
   if (!app.isAdmin) return null
   const duty = app.settings.storeDuties[date] ?? { morning: null, afternoon: null }
   return <div className="duty" aria-label={`${day}일 매장 당번`}>
-    {(['morning', 'afternoon'] as const).map(period => {
-      const label = period === 'morning' ? '오전' : '오후'
+    {(['morning', 'afternoon', 'composeRelief'] as const).map(period => {
+      const relief = period === 'composeRelief'
+      const label = relief ? '컴포즈' : period === 'morning' ? '오전' : '오후'
       const selected = app.activeEmployees.find(employee => employee.id === duty[period])
       const options = app.activeEmployees.filter(employee => {
         const code = app.shiftMap.get(`${employee.id}:${date}`)?.code
+        if (relief) return Boolean(code && code !== 'off')
         return !app.settings.storeDutyGroups.butcher.includes(employee.id) && (code === 'full' || code === (period === 'morning' ? 'open' : 'close'))
       })
-      return <label className="duty-row" key={period}>
+      return <label className={relief ? 'duty-row compose-relief' : 'duty-row'} key={period}>
         <span>{label}</span>
-        {app.isAdmin ? <select aria-label={`${day}일 ${label} 매장 당번`} value={duty[period] ?? ''} onChange={event => void app.saveStoreDuty(date, period, event.target.value ? Number(event.target.value) : null)}>
+        {app.isAdmin ? <select aria-label={`${day}일 ${label} ${relief ? '교대자' : '매장 당번'}`} value={duty[period] ?? ''} onChange={event => void app.saveStoreDuty(date, period, event.target.value ? Number(event.target.value) : null)}>
           <option value="">미정</option>
+          {duty[period] && !selected && <option disabled value={duty[period]}>재배정 필요</option>}
           {selected && !options.includes(selected) && <option value={selected.id} disabled>{selected.name} (재배정 필요)</option>}
           {options.map(employee => <option value={employee.id} key={employee.id}>{employee.name}</option>)}
         </select> : <strong>{selected?.name ?? '미정'}</strong>}
@@ -80,8 +83,13 @@ export function StoreDutyMonth({ app }: { app: AppState }) {
     const duty = app.settings.storeDuties[slot.date]
     return total + Number(Boolean(duty?.morning)) + Number(Boolean(duty?.afternoon))
   }, 0)
+  const reliefCount = app.monthSlots.filter(({ date }) => {
+    const id = app.settings.storeDuties[date]?.composeRelief
+    const shift = app.shiftMap.get(`${id}:${date}`)
+    return shift && shift.code !== 'off' && app.activeEmployees.some(person => person.id === id)
+  }).length
   return <details className="duty-month">
-    <summary><b>매장 당번</b><span>날짜별 오전·오후 담당 · 배정 {assigned}/{app.dayCount * 2}칸</span></summary>
+    <summary><b>매장 당번 · 컴포즈 교대자</b><span>오전·오후 {assigned}/{app.dayCount * 2}칸 · 컴포즈 {reliefCount}일</span></summary>
     <div className="duty-month-scroll"><div className="duty-month-grid">
       {weekdays.map((weekday, index) => <b className={dayTone(index, false)} key={weekday}>{weekday}</b>)}
       {Array.from({ length: app.calendarLead }, (_, index) => <span key={`blank-${index}`}/>)}
@@ -197,7 +205,7 @@ export function MonthCalendar({ app }: { app: AppState }) {
               <div className="calendar-people">{people.length === 0 ? <small>—</small> : people.map(employee => {
                 const state = cellState(app, employee, slot.date)
                 return <span key={employee.id} className={state.frozen ? 'is-frozen' : ''} title={state.description}>
-                  {employee.name}{state.shift?.locked && <Icon name="pin" size={10}/>}{state.request?.status === 'approved' && <i>희망</i>}
+                  {employee.name}{state.relief && <i>컴포즈 교대</i>}{state.shift?.locked && <Icon name="pin" size={10}/>}{state.request?.status === 'approved' && <i>희망</i>}
                 </span>
               })}</div>
             </div>
@@ -228,7 +236,7 @@ export function DayCards({ app }: { app: AppState }) {
           return <li key={employee.id} className={[own && 'is-own', picked.has(key) && 'is-marked', reported.has(key) && 'is-reported'].filter(Boolean).join(' ')}>
             <button type="button" className="day-row" disabled={!marking && (!app.isAdmin || state.frozen)} aria-pressed={marking ? picked.has(key) : undefined} aria-label={`${employee.name} ${slot.date} ${state.description}`}
               onClick={() => { if (marking) toggle(employee.id, slot.date); else app.editShift(employee.id, slot.date) }}>
-              <span className="day-row-name">{employee.name}{own && <em>나</em>}{state.request && <i className="chip-dot" title="희망휴무"/>}</span>
+              <span className="day-row-name">{employee.name}{state.relief && <em>컴포즈 교대</em>}{own && <em>나</em>}{state.request && <i className="chip-dot" title="희망휴무"/>}</span>
               {state.change && <small className="day-row-change">실근무 {shiftText[state.change.code]}</small>}
               <span className={`tag ${state.shift ? `tag-${state.shift.code}` : 'tag-empty'}`}>{state.label}{state.hours && <small>{state.hours.start}–{state.hours.end}{state.netMinutes !== null ? ` · ${formatWorkMinutes(state.netMinutes)}` : ''}</small>}</span>
             </button>

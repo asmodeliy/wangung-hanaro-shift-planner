@@ -30,3 +30,10 @@ export function assignStoreDuties(dates, shifts, groups) {
   }
   return assignments
 }
+
+export function dutyExportRows(days, duties, names) {
+  const has = key => days.some(day => names.has(duties[day.date]?.[key]))
+  const rows = has('morning') || has('afternoon') ? [['morning', '오전 당번'], ['afternoon', '오후 당번']] : []
+  if (has('composeRelief')) rows.push(['composeRelief', '컴포즈 교대'])
+  return rows
+}

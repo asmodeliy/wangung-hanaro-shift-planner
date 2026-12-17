@@ -90,3 +90,17 @@ test('PDF 내보내기는 매장 당번이 있을 때 월 표와 달력 모두 �
     assert.ok(boxes[0][0] > boxes[0][1], 'landscape A4')
   }
 })
+
+test('컴포즈 교대만 있는 날도 월 표와 달력에 출력한다', async () => {
+  const months = [{ month: '2026-11', employees: sampleEmployees, shifts: sampleShifts, storeDuties: { '2026-11-02': { composeRelief: 1 } } }]
+  for (const layout of ['table', 'calendar']) {
+    const workbook = new ExcelJS.Workbook()
+    await workbook.xlsx.load(await buildScheduleWorkbook({ months, layout }))
+    const sheet = workbook.worksheets[0]
+    if (layout === 'table') {
+      assert.equal(sheet.getCell(9, 1).value, '컴포즈 교대')
+      assert.equal(sheet.getCell(9, 4).text.replaceAll('\n', ''), '김민수')
+    } else assert.match(sheet.getCell(4, 2).text, /컴포즈 교대\s+김민수/)
+    assert.ok((await buildSchedulePdf({ months, layout })).length > 1000)
+  }
+})

@@ -830,3 +830,19 @@ test('payroll survives the comparison history limit and re-opening old uploads, 
     assert.equal((await preview()).data.totalMinutes, 60)
   } finally { await client.end() }
 })
+
+test('컴포즈 교대자는 당일 출근자만 지정하고 매장 당번 자동 배정과 별개로 유지한다', async () => {
+  const date = '2098-10-02'
+  const save = employeeId => call('/api/store-duties/' + date, 'PUT', { period: 'composeRelief', employeeId })
+  assert.equal((await save(1)).status, 400)
+  for (const [employeeId, code] of [[1, 'open'], [2, 'off'], [3, 'close']]) {
+    assert.equal((await call('/api/shifts', 'PUT', { employeeId, date, code })).status, 200)
+  }
+  assert.equal((await save(2)).status, 400)
+  assert.equal((await save(1)).data.composeRelief, 1)
+  assert.equal((await save(3)).data.composeRelief, 3)
+  const result = await call('/api/store-duties/assign', 'POST', { month: '2098-10' })
+  assert.equal(result.data[date].composeRelief, 3)
+  assert.equal((await call('/api/settings')).data.storeDuties[date].composeRelief, 3)
+  assert.equal((await save(null)).data.composeRelief, null)
+})

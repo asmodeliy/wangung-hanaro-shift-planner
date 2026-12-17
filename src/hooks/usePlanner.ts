@@ -105,11 +105,11 @@ export function usePlanner(data: ScheduleData) {
     } catch (error) { toastError(messageOf(error, '근무표를 초기화하지 못했습니다.')) }
   }
 
-  const saveStoreDuty = async (date: string, period: 'morning' | 'afternoon', employeeId: number | null) => {
+  const saveStoreDuty = async (date: string, period: keyof StoreDuty, employeeId: number | null) => {
     try {
       const duty = await api<StoreDuty>(`/api/store-duties/${date}`, { method: 'PUT', body: JSON.stringify({ period, employeeId }) })
       setSettings(current => ({ ...current, storeDuties: { ...current.storeDuties, [date]: duty } }))
-    } catch (error) { toastError(messageOf(error, '매장 당번을 저장하지 못했습니다.')) }
+    } catch (error) { toastError(messageOf(error, '당번 또는 교대자를 저장하지 못했습니다.')) }
   }
 
   const assignStoreDuties = async () => {

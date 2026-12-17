@@ -152,7 +152,7 @@ export function SchedulePage({ app }: { app: AppState }) {
         <ul className="legend" aria-label="범례">
           <li><span className="swatch-shift chip-open">오</span>오픈</li><li><span className="swatch-shift chip-close">마</span>마감</li>
           <li><span className="swatch-shift chip-full">종</span>종일</li>{activeEmployees.some(employee => employee.dutyType === 'partTime') && <li><span className="swatch-shift chip-partTime">파</span>파트타임</li>}<li><span className="swatch-shift chip-off">휴</span>휴무</li>
-          <li><i className="chip-dot"/>희망휴무</li>{isAdmin && <li><Icon name="pin" size={12}/>고정</li>}
+          <li><i className="relief-key"/>컴포즈 교대</li><li><i className="chip-dot"/>희망휴무</li>{isAdmin && <li><Icon name="pin" size={12}/>고정</li>}
         </ul>
       </div>
 

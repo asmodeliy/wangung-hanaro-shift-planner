@@ -18,15 +18,18 @@ export function cellState(app: AppState, employee: Employee, date: string) {
   const change = app.actualChangeMap.get(key)
   const hours = shiftHours(employee, shift, app.settings, app.isAdmin)
   const netMinutes = shift?.code === 'partTime' ? netWorkMinutes(shift.start, shift.end, shift.breakMinutes) : null
+  const relief = Boolean(shift && shift.code !== 'off' && (app.isAdmin
+    ? app.settings.storeDuties[date]?.composeRelief === employee.id : shift.composeRelief))
   const description = [
     change ? `계획 ${label} → 실근무 ${shiftText[change.code]}` : label,
+    relief && '컴포즈 교대자',
     shift?.fixed && '고정',
     hours && `${hours.start}–${hours.end}`,
     netMinutes !== null && `휴게 ${shift?.breakMinutes}분 · 실근로 ${formatWorkMinutes(netMinutes)}`,
     request && `희망휴무 ${request.status === 'approved' ? '승인' : '신청'}`,
     pinned ? '고정됨 · 해제 후 수정' : pastLocked ? '지난 날짜 · 수정 잠금' : null,
   ].filter(Boolean).join(' · ')
-  return { shift, request, change, hours, netMinutes, label, description, pinned, frozen: pastLocked || pinned, canPin: app.isAdmin && Boolean(shift) && !shift?.fixed && !pastLocked }
+  return { relief, shift, request, change, hours, netMinutes, label, description, pinned, frozen: pastLocked || pinned, canPin: app.isAdmin && Boolean(shift) && !shift?.fixed && !pastLocked }
 }
 
 export function PinButton({ app, employee, date }: { app: AppState; employee: Employee; date: string }) {
@@ -44,7 +47,7 @@ export function PinButton({ app, employee, date }: { app: AppState; employee: Em
 }
 
 export function ShiftCell({ app, employee, date, showHours = false, compact = false }: { app: AppState; employee: Employee; date: string; showHours?: boolean; compact?: boolean }) {
-  const { shift, request, change, hours, netMinutes, label, description, frozen } = cellState(app, employee, date)
+  const { relief, shift, request, change, hours, netMinutes, label, description, frozen } = cellState(app, employee, date)
   const approved = request?.status === 'approved'
   const { marking, picked, toggle, reported } = useContext(MarkContext)
   const key = markKey(employee.id, date)
@@ -53,7 +56,7 @@ export function ShiftCell({ app, employee, date, showHours = false, compact = fa
   return <>
     <button
       type="button"
-      className={['chip', compact && 'chip-compact', shift ? `chip-${shift.code}` : 'chip-empty', request && 'has-request', approved && 'is-approved', frozen && 'is-frozen', change && 'has-change', marking && 'is-markable', marked && 'is-marked', reports && 'is-reported'].filter(Boolean).join(' ')}
+      className={['chip', relief && 'is-relief', compact && 'chip-compact', shift ? `chip-${shift.code}` : 'chip-empty', request && 'has-request', approved && 'is-approved', frozen && 'is-frozen', change && 'has-change', marking && 'is-markable', marked && 'is-marked', reports && 'is-reported'].filter(Boolean).join(' ')}
       disabled={!marking && (!app.isAdmin || frozen)}
       title={reports ? `${description}\n접수됨: ${reports.join(', ')}` : description}
       aria-pressed={marking ? marked : undefined}

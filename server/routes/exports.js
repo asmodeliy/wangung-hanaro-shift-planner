@@ -35,6 +35,11 @@ async function exportPayload(req) {
     const shifts = (actual ? applyActualShifts(planned, await readActualShifts(`${month}-01`, dates.at(-1))) : planned)
       .filter(shift => activeIds.has(shift.employeeId))
     const storeDuties = Object.fromEntries(Object.entries(settings.storeDuties ?? {}).filter(([date]) => date.startsWith(`${month}-`)))
+    for (const [date, duty] of Object.entries(storeDuties)) {
+      if (duty.composeRelief && !shifts.some(s => s.date === date && s.employeeId === duty.composeRelief && s.code !== 'off')) {
+        storeDuties[date] = { ...duty, composeRelief: null }
+      }
+    }
     data.push({ month, employees, shifts, holidays, storeDuties, actual, restTarget: restTarget(dates, holidays.map(item => item.date), settings.operations) })
   }
   const times = settings.shiftTimes

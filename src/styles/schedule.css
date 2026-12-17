@@ -239,3 +239,9 @@
   .duty-row select { appearance: none; border: 0 !important; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+.duty-row.compose-relief > span { color: var(--ink); font-weight: 700; }
+.chip.is-relief { border-bottom: 3px solid #c6840b; }
+.relief-key { display: inline-block; width: 14px; border-bottom: 3px solid #c6840b; }
+.duty-month > summary { flex-wrap: wrap; }
+.day-card .compose-relief { grid-column: 1 / -1; }

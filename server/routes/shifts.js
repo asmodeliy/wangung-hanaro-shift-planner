@@ -37,7 +37,7 @@ router.get('/api/shifts', async (req, res) => {
   if (req.user.role === 'admin') return res.json(rows.map(row => ({ ...row, locked: Boolean(row.locked), fixed: Boolean(row.fixed) })))
   res.json(rows.map(({ employmentType, produceQualified, produceBackup, locked, fixed, ...row }) => {
     const times = row.code === 'partTime' ? row : row.code === 'off' ? null : shiftTimesForEmployee(employmentType, row.code, settings, Boolean(produceQualified), Boolean(produceBackup), row.employeeId)
-    return { ...row, locked: Boolean(locked), fixed: Boolean(fixed), start: times?.start ?? null, end: times?.end ?? null }
+    return { ...row, composeRelief: row.code !== 'off' && settings.storeDuties[row.date]?.composeRelief === row.employeeId, locked: Boolean(locked), fixed: Boolean(fixed), start: times?.start ?? null, end: times?.end ?? null }
   }))
 })
 router.get('/api/shifts/history', requireAdmin, async (req, res) => {

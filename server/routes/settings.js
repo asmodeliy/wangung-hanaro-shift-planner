@@ -1,3 +1,4 @@
+import { expandPartTimeFixedShifts } from '../../shared/part-time.mjs'
 import { Router } from 'express'
 import db from '../postgres.js'
 import { requireAdmin } from '../lib/auth.js'
@@ -24,6 +25,10 @@ router.post('/api/store-duties/assign', requireAdmin, async (req, res) => {
       JOIN employees e ON e.id = s.employee_id WHERE e.active = 1 AND s.shift_date BETWEEN ? AND ?`).all(dates[0], dates.at(-1))
     if (!shifts.some(shift => shift.code !== 'off')) return null
     const duties = assignStoreDuties(dates, shifts, settings.storeDutyGroups)
+    for (const [date, duty] of Object.entries(duties)) {
+      const relief = settings.storeDuties[date]?.composeRelief
+      if (relief != null) duty.composeRelief = relief
+    }
     Object.assign(settings.storeDuties, duties)
     await saveSettings(settings)
     return duties
@@ -34,7 +39,7 @@ router.post('/api/store-duties/assign', requireAdmin, async (req, res) => {
 router.put('/api/store-duties/:date', requireAdmin, async (req, res) => {
   const { date } = req.params
   const { period, employeeId } = req.body ?? {}
-  if (!validDate(date) || !dutyPeriods.includes(period)) return res.status(400).json({ error: '당번 날짜와 오전·오후를 확인해 주세요.' })
+  if (!validDate(date) || (!dutyPeriods.includes(period) && period !== 'composeRelief')) return res.status(400).json({ error: '날짜와 담당 구분을 확인해 주세요.' })
   const id = employeeId === null ? null : Number(employeeId)
   if (id !== null && (!Number.isInteger(id) || !await db.prepare('SELECT 1 FROM employees WHERE id = ? AND active = 1').get(id))) return res.status(400).json({ error: '재직 중인 직원을 선택해 주세요.' })
   let duty
@@ -43,12 +48,22 @@ router.put('/api/store-duties/:date', requireAdmin, async (req, res) => {
     const settings = await readSettings()
     if (id !== null) {
       const shift = await db.prepare('SELECT code FROM shifts WHERE employee_id = ? AND shift_date = ?').get(id, date)
-      if (settings.storeDutyGroups.butcher.includes(id) || !eligibleStoreDuty(shift?.code, period)) return
+      if (period === 'composeRelief') {
+        if (shift?.code === 'off') return
+        if (!shift) {
+          const fixed = expandPartTimeFixedShifts({
+            employees: (await activeEmployees()).filter(person => person.id === id),
+            shifts: [], dates: [date], holidays: holidaysFor(Number(date.slice(0, 4)), settings),
+          })
+          if (!fixed.length) return
+        }
+      } else if (settings.storeDutyGroups.butcher.includes(id) || !eligibleStoreDuty(shift?.code, period)) return
     }
     duty = { morning: null, afternoon: null, ...settings.storeDuties[date], [period]: id }
     settings.storeDuties[date] = duty
     await saveSettings(settings)
   })()
+  if (!duty && period === 'composeRelief') return res.status(400).json({ error: '컴포즈 교대자는 당일 근무자 중에서 선택해 주세요.' })
   if (!duty) return res.status(400).json({ error: '해당 시간대에 근무하는 정육 담당 외 직원을 선택해 주세요.' })
   res.json(duty)
 })

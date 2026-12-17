@@ -1,3 +1,4 @@
+import { dutyExportRows } from './store-duty.js'
 import { formatWorkMinutes, netWorkMinutes } from '../shared/work-time.mjs'
 import PDFDocument from 'pdfkit'
 import { fileURLToPath } from 'node:url'
@@ -38,12 +39,6 @@ function drawVerticalName(doc, name, x, y, width, height, color = palette.ink) {
   chars.forEach((char, index) => drawText(doc, char, x, startY + index * step, width, { size, color, bold: true, align: 'center' }))
 }
 
-function hasAnyStoreDuty(days, storeDuties, nameOf) {
-  return days.some(day => {
-    const duty = storeDuties[day.date]
-    return Boolean((duty?.morning != null && nameOf.has(duty.morning)) || (duty?.afternoon != null && nameOf.has(duty.afternoon)))
-  })
-}
 
 function cell(doc, x, y, width, height, { fill = null, border = palette.line } = {}) {
   doc.lineWidth(0.4)
@@ -74,7 +69,7 @@ function drawTablePage(doc, data, timeRows) {
   const holidaySet = new Map(holidays.map(item => [item.date, item.name]))
   const nameOf = new Map(rows.map(employee => [employee.id, employee.name]))
   const cells = new Map(shifts.map(shift => [`${shift.employeeId}:${shift.date}`, shift]))
-  const showStoreDuties = hasAnyStoreDuty(days, storeDuties, nameOf)
+  const dutyRows = dutyExportRows(days, storeDuties, nameOf)
   drawHeading(doc, month, `오 오픈 · 마 마감 · 종 종일 · 휴 휴무${restTarget === null ? '' : `   |   직원별 기준 휴무 ${restTarget}일`}`, actual)
 
   const left = PAGE.margin
@@ -82,9 +77,9 @@ function drawTablePage(doc, data, timeRows) {
   const nameW = 66, kindW = 38, totalW = 25
   const dayW = (PAGE.width - PAGE.margin * 2 - nameW - kindW - totalW * 3) / days.length
   const headH = 15
-  const dutyRowH = showStoreDuties ? 30 : 0
+  const dutyRowH = 30
   const available = PAGE.height - PAGE.margin - top - 30 - headH * 2
-  const rowH = Math.max(13, Math.min(38, (available - dutyRowH * 2) / (rows.length + 1)))
+  const rowH = Math.max(13, Math.min(38, (available - dutyRowH * dutyRows.length) / (rows.length + 1)))
 
   // Header
   cell(doc, left, top, nameW, headH * 2, { fill: palette.soft }); drawText(doc, '직원', left, top, nameW, { size: 9, bold: true, height: headH * 2 })
@@ -150,8 +145,8 @@ function drawTablePage(doc, data, timeRows) {
     drawText(doc, working, x, countY, dayW, { size: 8.5, bold: true, height: rowH })
   })
 
-  if (showStoreDuties) {
-    [['morning', '오전 당번'], ['afternoon', '오후 당번']].forEach(([period, label], periodIndex) => {
+  if (dutyRows.length) {
+    dutyRows.forEach(([period, label], periodIndex) => {
       const y = countY + rowH + periodIndex * dutyRowH
       cell(doc, left, y, nameW + kindW, dutyRowH, { fill: palette.soft })
       drawText(doc, label, left, y, nameW + kindW, { size: 8, color: palette.green, bold: true, height: dutyRowH })
@@ -166,7 +161,7 @@ function drawTablePage(doc, data, timeRows) {
       })
     })
   }
-  const legendY = countY + rowH + dutyRowH * 2 + 10
+  const legendY = countY + rowH + dutyRowH * dutyRows.length + 10
   drawLegend(doc, timeRows, legendY)
   if (shifts.some(shift => shift.code === 'partTime')) drawText(doc, '파트타임 칸: 휴게를 뺀 시간:분', PAGE.margin, legendY + 10, 400, { size: 7.5, align: 'left' })
 }
@@ -207,9 +202,12 @@ function drawCalendarPage(doc, data, timeRows) {
     const tone = tonesFor(day, holidaySet)
     cell(doc, x, y, cellW, cellH, { fill: tone.weekend ? '#fbfcfb' : null })
     drawText(doc, day.day, x + 4, y + 3, 24, { size: 10, color: tone.color, bold: true, align: 'left' })
-    if (holidaySet.has(day.date)) drawText(doc, holidaySet.get(day.date), x + 22, y + 5, cellW - 26, { size: 6.5, color: palette.sun, align: 'right' })
-    let cursor = y + 16.5
     const duty = storeDuties[day.date]
+    const relief = nameOf.get(duty?.composeRelief)
+    if (relief) drawText(doc, `컴포즈 교대 ${relief}`, x + 19, y + 5, 50, { size: 5.8, color: palette.green, align: 'left' })
+    const holidayX = relief ? 69 : 22
+    if (holidaySet.has(day.date)) drawText(doc, holidaySet.get(day.date), x + holidayX, y + 5, cellW - holidayX - 3, { size: relief ? 5 : 6.5, color: palette.sun, align: 'right' })
+    let cursor = y + 16.5
     const morning = duty?.morning != null ? nameOf.get(duty.morning) : null
     const afternoon = duty?.afternoon != null ? nameOf.get(duty.afternoon) : null
     if (morning || afternoon) {
