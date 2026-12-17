@@ -1,3 +1,4 @@
+import { nextShift } from '../lib/shiftCycle'
 import { useRef, useState } from 'react'
 import type { ScheduleOption, Shift, ShiftCode, StoreDuty } from '../types'
 import { ApiError, api, messageOf } from '../lib/api'
@@ -54,32 +55,19 @@ export function usePlanner(data: ScheduleData) {
     if (cellQueues.current.get(key) === next) { cellQueues.current.delete(key); await refreshValidation() }
   }
 
-  /** 칸을 누를 때마다 오픈 → 마감 → 종일(가능할 때) → 휴무 → 비움 순서로 바뀐다. */
-  const cycleShift = (employeeId: number, date: string): ShiftCode | '' => {
-    const shift = shiftMap.get(`${employeeId}:${date}`)
+  const editShift = async (employeeId: number, date: string) => {
     const employee = employees.find(item => item.id === employeeId)
-    if (!shift) return 'open'
-    if (shift.code === 'open') return 'close'
-    if (shift.code === 'full') return 'off'
-    if (shift.code === 'off') return ''
-    // 종일은 하루 한 명: 이미 있으면 건너뛰고 휴무로 넘어간다.
-    if (shifts.some(item => item.code === 'full' && item.date === date && item.employeeId !== employeeId && employees.some(person => person.id === item.employeeId && person.active))) return 'off'
-    if (employee?.workRules?.fullShift === true && employee.workRules.allowedShifts.length === 2) return 'full'
-    const weekStart = (value: string) => {
-      const day = new Date(`${value}T00:00:00Z`)
-      day.setUTCDate(day.getUTCDate() - (day.getUTCDay() + 6) % 7)
-      return day.toISOString().slice(0, 10)
-    }
-    const weekend = [0, 6].includes(new Date(`${date}T00:00:00Z`).getUTCDay())
-    const eligible = employee?.employmentType === '정규직' && settings.operations.weekendRegularFullShift && weekend
-      && !shifts.some(item => item.code === 'full' && item.employeeId === employeeId && item.date !== date && weekStart(item.date) === weekStart(date))
-    return eligible ? 'full' : 'off'
-  }
-
-  const editShift = (employeeId: number, date: string) => {
-    const employee = employees.find(item => item.id === employeeId)
-    if (employee?.dutyType === 'partTime') setPartTimeEdit({ employeeId, date })
-    else void saveShift(employeeId, date, cycleShift(employeeId, date))
+    if (!employee) return
+    if (employee.dutyType === 'partTime') return setPartTimeEdit({ employeeId, date })
+    const current = shiftMap.get(`${employeeId}:${date}`)?.code
+    const step = nextShift(employee, date, current, shifts, employees, settings.operations.weekendRegularFullShift)
+    if (step.occupiedBy && !await askConfirm({
+      title: `${date} 종일근무는 ${step.occupiedBy} 님입니다`,
+      message: `하루에 한 명만 종일근무를 할 수 있습니다. ${employee.name} 님을 종일로 배정하려면 먼저 ${step.occupiedBy} 님의 종일근무를 다른 근무로 바꾼 뒤 다시 눌러 주세요.`,
+      cancelLabel: '마감 유지',
+      confirmLabel: `${employee.name} 휴무로 변경`,
+    })) return
+    await saveShift(employeeId, date, step.code)
   }
   const savePartTime = async (cell: { employeeId: number; date: string }, code: 'partTime' | 'off' | '', times?: { start: string; end: string; breakMinutes: number }) => {
     if (confirmed && !await askConfirm({ title: '확정된 근무표를 수정할까요?', message: '수정하면 이 달의 확정이 해제됩니다.', confirmLabel: '수정하기' })) return false
@@ -229,6 +217,6 @@ export function usePlanner(data: ScheduleData) {
 
   return {
     saving: savingCount > 0, generating, applying, scheduleOptions, setScheduleOptions, confirmed, confirmReview, setConfirmReview, confirmBusy, lockedShiftCount, hasLockedShifts,
-    saveShift, cycleShift, editShift, partTimeEdit, setPartTimeEdit, savePartTime, toggleCellLock, lockExistingShifts, resetMonth, saveStoreDuty, assignStoreDuties, generate, findMoreOptions, applyScheduleOption, confirmSchedule,
+    saveShift, editShift, partTimeEdit, setPartTimeEdit, savePartTime, toggleCellLock, lockExistingShifts, resetMonth, saveStoreDuty, assignStoreDuties, generate, findMoreOptions, applyScheduleOption, confirmSchedule,
   }
 }

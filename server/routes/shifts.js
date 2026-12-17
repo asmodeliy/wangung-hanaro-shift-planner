@@ -117,8 +117,8 @@ router.put('/api/shifts', requireAdmin, async (req, res) => {
         const [weekStart, , , , , , weekEnd] = weekDates(date)
         if (await db.prepare("SELECT 1 FROM shifts WHERE employee_id = ? AND code = 'full' AND shift_date >= ? AND shift_date <= ? AND shift_date != ?").get(employee, weekStart, weekEnd, date)) return [422, '정규직 한 명은 한 주에 종일근무를 한 번만 할 수 있습니다.']
       }
-      const othersOnFull = await db.prepare("SELECT 1 FROM shifts s JOIN employees e ON e.id = s.employee_id WHERE s.shift_date = ? AND s.code = 'full' AND s.employee_id != ? AND e.active = 1").get(date, employee)
-      if (othersOnFull) return [422, '하루에 종일근무는 한 명만 배정할 수 있습니다.']
+      const othersOnFull = await db.prepare("SELECT e.name FROM shifts s JOIN employees e ON e.id = s.employee_id WHERE s.shift_date = ? AND s.code = 'full' AND s.employee_id != ? AND e.active = 1").get(date, employee)
+      if (othersOnFull) return [422, `${date}에는 ${othersOnFull.name} 님이 이미 종일근무 중입니다. 하루에 종일근무는 한 명만 배정할 수 있습니다.`]
     }
     if (!explicitPastEdit && await db.prepare('SELECT 1 FROM shift_locks WHERE employee_id = ? AND shift_date = ?').get(employee, date)) return [409, `${date}에 이미 입력한 근무는 확정되어 수정할 수 없습니다. 빈칸만 편집해 주세요.`]
     const previous = await db.prepare(`SELECT code, ${shiftWorkColumns} FROM shifts WHERE employee_id = ? AND shift_date = ?`).get(employee, date)

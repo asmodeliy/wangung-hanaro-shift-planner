@@ -302,6 +302,7 @@ test('하루에 한 명만 종일근무할 수 있다', async () => {
     const conflict = await call('/api/shifts', 'PUT', { employeeId: 2, date, code: 'full' })
     assert.equal(conflict.status, 422)
     assert.match(conflict.data.error, /하루에 종일근무는 한 명만/)
+    assert.match(conflict.data.error, /테스트 직원1/)
   } finally {
     await call('/api/shifts', 'PUT', { employeeId: 1, date, code: '' })
     await call('/api/shifts', 'PUT', { employeeId: 2, date, code: '' })
